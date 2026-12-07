@@ -32,3 +32,17 @@ CREATE TABLE IF NOT EXISTS job_artifacts (
 );
 CREATE INDEX IF NOT EXISTS job_artifacts_expiry ON job_artifacts(expires_at);
 INSERT INTO schema_migrations(version) VALUES(2) ON CONFLICT DO NOTHING;
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS definition_snapshot JSONB;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT 'demo';
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS trial BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS report_access (
+    actor_id TEXT PRIMARY KEY,
+    role TEXT NOT NULL CHECK (role IN ('reader', 'tester', 'publisher')),
+    departments TEXT[]
+);
+INSERT INTO report_access(actor_id,role)
+SELECT 'demo','publisher' WHERE NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=3)
+ON CONFLICT DO NOTHING;
+INSERT INTO schema_migrations(version) VALUES(3) ON CONFLICT DO NOTHING;

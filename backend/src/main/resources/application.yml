@@ -13,6 +13,8 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 30s
   jackson:
+    deserialization:
+      use-big-decimal-for-floats: true
     serialization:
       write-dates-as-timestamps: false
   task:

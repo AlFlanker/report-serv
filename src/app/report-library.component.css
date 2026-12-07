@@ -1,0 +1,27 @@
+:host {display:block}
+.library {max-width:900px; margin:30px 0}
+.library-heading,.version-header {display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+h2 {font-size:20px;margin:0}
+h3 {font-size:19px;margin:0 0 5px}
+h4 {font-size:15px;margin:0 0 14px}
+.version-header p,.summary-fields span,.field-labels span,.diff span {color:var(--secondary)}
+.version-header p {margin:0;font-size:12px}
+.version-header {margin:22px 0 16px}
+.version-selector {margin:20px 0;max-width:680px}
+label,.version-selector {display:flex;flex-direction:column;gap:7px;font-size:13px;font-weight:500}
+nz-alert {display:block;margin:12px 0}
+.library section,.editor {border-top:1px solid var(--border);padding:18px 0}
+.metadata-grid,.field-labels {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:16px 22px}
+.metadata-grid {margin-bottom:20px}
+.check {flex-direction:row;align-items:center;grid-column:1/-1}
+.actions,.trial {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:15px}
+.summary-fields {padding-left:20px;line-height:1.8}
+.diff {display:grid;gap:4px;margin:12px 0;font-size:13px;overflow-wrap:anywhere}
+.diff span {display:inline-block;min-width:54px}
+.trial {background:var(--blue-bg);padding:12px;border-radius:4px}
+.link {background:none;border:0;color:var(--primary);cursor:pointer;padding:0;text-decoration:underline}
+.publish label {max-width:310px;margin:0 0 14px}
+.actions button {height:auto;min-height:40px;white-space:normal}
+details {margin-top:18px}
+summary {cursor:pointer;font-size:13px;font-weight:500;color:var(--primary)}
+details[open] summary {margin-bottom:12px}

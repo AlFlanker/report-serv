@@ -26,8 +26,20 @@ if (localUrl && (decodeURIComponent(localUrl.username) !== user || decodeURIComp
 if (configuration.DOCKER_DATABASE_URL && configuration.DOCKER_DATABASE_URL !== docker) {
   throw new Error('Existing DOCKER_DATABASE_URL differs from local PostgreSQL configuration and was preserved.');
 }
+// Each source has a dedicated, unprivileged service login. Its URL is valid
+// for the appropriate host (local development) or Compose network.
+const sources = {};
+for (const [name, port] of [['operations', 5433], ['inventory', 5434]]) {
+  const key = 'SOURCE_' + name.toUpperCase();
+  const secret = configuration[key + '_PASSWORD'] ?? randomBytes(32).toString('hex');
+  if (!secret || /[\r\n\0]/.test(secret)) throw new Error(`${key}_PASSWORD must be nonempty and fit on one line.`);
+  const prefix = `postgresql://report_service:${encode(secret)}@`;
+  sources[key + '_PASSWORD'] = secret;
+  sources[key + '_URL'] = `${prefix}127.0.0.1:${port}/${name}`;
+  sources['DOCKER_' + key + '_URL'] = `${prefix}${name}:5432/${name}`;
+}
 const additions = Object.entries({ POSTGRES_USER: user, POSTGRES_DB: database, POSTGRES_PASSWORD: password,
-  DATABASE_URL: local, DOCKER_DATABASE_URL: docker, DATABASE_SCHEMA: 'public' })
+  DATABASE_URL: local, DOCKER_DATABASE_URL: docker, DATABASE_SCHEMA: 'public', ...sources })
   .filter(([key]) => configuration[key] === undefined);
 // Append only: existing S3 credentials, comments and unrelated variables survive.
 // Empty placeholders are preserved too; report them instead of silently replacing.

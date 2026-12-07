@@ -3,6 +3,7 @@ package dev.reportserv.repository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.reportserv.domain.ApiException;
+import dev.reportserv.domain.ReportAccess;
 import dev.reportserv.domain.ReportCatalog;
 import dev.reportserv.domain.ReportDefinition;
 import dev.reportserv.domain.ReportRecord;
@@ -25,19 +26,21 @@ import java.util.Map;
 
 @Repository
 public class ReportRepository {
-    private static final String COLUMNS = "id,report_id,parameters,status,stage,created_at,started_at,completed_at,expires_at,result_metadata,error_json,definition_version,batch_instance_id,last_execution_id";
+    private static final String COLUMNS = "id,report_id,parameters,status,stage,created_at,started_at,completed_at,expires_at,result_metadata,error_json,definition_version,batch_instance_id,last_execution_id,definition_snapshot,owner_id,trial";
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate named;
     private final ObjectMapper mapper;
     private final ReportCatalog catalog;
+    private final ReportAccess access;
     private final RowMapper<ReportRecord> rowMapper = this::read;
 
-    public ReportRepository(JdbcTemplate jdbc, ObjectMapper mapper, ReportCatalog catalog) {
+    public ReportRepository(JdbcTemplate jdbc, ObjectMapper mapper, ReportCatalog catalog, ReportAccess access) {
         this.jdbc = jdbc;
         this.named = new NamedParameterJdbcTemplate(jdbc);
         this.mapper = mapper;
         this.catalog = catalog;
+        this.access = access;
     }
 
     public JdbcTemplate jdbc() { return jdbc; }
@@ -50,10 +53,30 @@ public class ReportRepository {
     }
 
     public ReportRecord create(ReportDefinition definition, Map<String, Object> parameters, Instant now) {
-        String stage = definition.nightOnly() && !catalog.inNightWindow(now) ? "Ожидает окна запуска" : "Ожидает запуска";
-        return jdbc.queryForObject("INSERT INTO jobs(report_id,parameters,status,stage,created_at,definition_version) "
-            + "VALUES(?,?::jsonb,'queued',?,?,?) RETURNING " + COLUMNS, rowMapper,
-            definition.id(), encode(parameters), stage, Timestamp.from(now), definition.version());
+        return insert(definition.id(), definition.version(), null, parameters, false, definition.nightOnly(), now);
+    }
+
+    public ReportRecord createSource(String reportId, int version, Map<String, Object> snapshot,
+                                     Map<String, Object> parameters, boolean trial, Instant now) {
+        return insert(reportId, version, snapshot, parameters, trial, !trial && Boolean.TRUE.equals(snapshot.get("nightOnly")), now);
+    }
+
+    private ReportRecord insert(String reportId, int version, Map<String, Object> snapshot,
+                                Map<String, Object> parameters, boolean trial, boolean nightOnly, Instant now) {
+        access.check(access.actor(), trial, parameters);
+        String stage = nightOnly && !catalog.inNightWindow(now) ? "Ожидает окна запуска" : "Ожидает запуска";
+        return jdbc.queryForObject("INSERT INTO jobs(report_id,parameters,status,stage,created_at,definition_version,definition_snapshot,owner_id,trial) "
+            + "VALUES(?,?::jsonb,'queued',?,?,?,?::jsonb,?,?) RETURNING " + COLUMNS, rowMapper,
+            reportId, encode(parameters), stage, Timestamp.from(now), version, snapshot == null ? null : encode(snapshot), access.actor(), trial);
+    }
+
+    public List<ReportRecord> queuedCandidates(boolean nightWindow) {
+        var nightIds = catalog.definitions().stream().filter(ReportDefinition::nightOnly).map(ReportDefinition::id).toList();
+        String sql = "SELECT " + COLUMNS + " FROM jobs WHERE status='queued' ";
+        if (!nightWindow) {
+            sql += "AND (trial OR NOT COALESCE((definition_snapshot->>'nightOnly')::boolean, report_id IN (:nightIds))) ";
+        }
+        return named.query(sql + "ORDER BY created_at,id LIMIT 10", Map.of("nightIds", nightIds), rowMapper);
     }
 
     public record JobPage(List<ReportRecord> items, long total, long allCount) { }
@@ -74,16 +97,18 @@ public class ReportRepository {
             throw invalidFilter();
         }
         var values = new MapSqlParameterSource();
-        StringBuilder title = new StringBuilder("CASE report_id");
+        StringBuilder title = new StringBuilder("COALESCE(definition_snapshot->>'name', CASE report_id");
         int index = 0;
         for (var report : catalog.definitions()) {
             title.append(" WHEN :report").append(index).append(" THEN :title").append(index);
             values.addValue("report" + index, report.id()).addValue("title" + index, report.name());
             index++;
         }
-        title.append(" ELSE report_id END");
+        title.append(" ELSE report_id END)");
         values.addValue("search", search.toLowerCase(java.util.Locale.forLanguageTag("ru")).replaceFirst("^№\\s*", ""));
         var filters = new ArrayList<String>();
+        filters.add("owner_id=:actor");
+        values.addValue("actor", access.actor());
         filters.add("strpos(lower((" + title + ") || ' ' || id::text),:search)>0");
         if (!status.isEmpty()) { filters.add("status=:status"); values.addValue("status", status); }
         if (!from.isEmpty()) {
@@ -95,7 +120,7 @@ public class ReportRepository {
             values.addValue("toDate", to);
         }
         String where = " FROM jobs WHERE " + String.join(" AND ", filters);
-        long allCount = jdbc.queryForObject("SELECT count(*) FROM jobs", Long.class);
+        long allCount = jdbc.queryForObject("SELECT count(*) FROM jobs WHERE owner_id=?", Long.class, access.actor());
         long total = named.queryForObject("SELECT count(*)" + where, values, Long.class);
         values.addValue("limit", pageSize).addValue("offset", (long) (page - 1) * pageSize);
         var items = named.query("SELECT " + COLUMNS + where + " ORDER BY created_at " + sort + ",id " + sort
@@ -105,7 +130,7 @@ public class ReportRepository {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> notifications() {
-        var items = jdbc.query("SELECT * FROM notifications ORDER BY is_read ASC,id DESC LIMIT 100", (rs, row) -> {
+        var items = jdbc.query("SELECT n.* FROM notifications n JOIN jobs j ON n.job_id=j.id WHERE j.owner_id=? ORDER BY n.is_read ASC,n.id DESC LIMIT 100", (rs, row) -> {
             Map<String, Object> notification = new LinkedHashMap<>();
             notification.put("id", rs.getLong("id"));
             notification.put("jobId", rs.getLong("job_id"));
@@ -113,14 +138,14 @@ public class ReportRepository {
             notification.put("createdAt", rs.getTimestamp("created_at").toInstant().toString());
             notification.put("read", rs.getBoolean("is_read"));
             return notification;
-        });
-        long count = jdbc.queryForObject("SELECT count(*) FROM notifications WHERE NOT is_read", Long.class);
+        }, access.actor());
+        long count = jdbc.queryForObject("SELECT count(*) FROM notifications n JOIN jobs j ON n.job_id=j.id WHERE j.owner_id=? AND NOT n.is_read", Long.class, access.actor());
         return Map.of("items", items, "unreadCount", count);
     }
 
     public void markNotifications(List<Long> ids) {
         if (ids.isEmpty()) return;
-        named.update("UPDATE notifications SET is_read=true WHERE id IN (:ids)", Map.of("ids", ids));
+        named.update("UPDATE notifications SET is_read=true WHERE id IN (:ids) AND job_id IN (SELECT id FROM jobs WHERE owner_id=:actor)", Map.of("ids", ids, "actor", access.actor()));
     }
 
     private ReportRecord read(ResultSet rs, int row) throws SQLException {
@@ -128,7 +153,8 @@ public class ReportRepository {
             rs.getString("status"), rs.getString("stage"), instant(rs, "created_at"), instant(rs, "started_at"),
             instant(rs, "completed_at"), instant(rs, "expires_at"), decode(rs.getString("result_metadata")),
             decode(rs.getString("error_json")), rs.getInt("definition_version"),
-            rs.getObject("batch_instance_id", Long.class), rs.getObject("last_execution_id", Long.class));
+            rs.getObject("batch_instance_id", Long.class), rs.getObject("last_execution_id", Long.class),
+            decode(rs.getString("definition_snapshot")), rs.getString("owner_id"), rs.getBoolean("trial"));
     }
 
     private static Instant instant(ResultSet rs, String key) throws SQLException {

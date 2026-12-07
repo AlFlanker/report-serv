@@ -23,6 +23,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.math.BigDecimal;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -133,10 +138,200 @@ class ApiIntegrationTest {
         assertTrue(entries.contains("xl/worksheets/sheet2.xml"));
         assertEquals(409, post("/api/jobs/" + id + "/restart", Map.of()).statusCode());
 
-        var notification = json(get("/api/notifications")).path("items").get(0);
+        var feed = json(get("/api/notifications"));
+        long unread = feed.path("unreadCount").asLong();
+        var notification = feed.path("items").get(0);
         assertEquals(id, notification.path("jobId").asLong());
         assertEquals(200, post("/api/notifications/read", Map.of("ids", List.of(notification.path("id").asLong()))).statusCode());
-        assertEquals(0, json(get("/api/notifications")).path("unreadCount").asLong());
+        assertEquals(unread - 1, json(get("/api/notifications")).path("unreadCount").asLong());
+    }
+
+    @Test void sourceTrialAndPublicationPreserveQueuedVersionAndDownloadedValues() throws Exception {
+        // The author modifies a UUID-scoped report and function in the Compose demo source.
+        // Shared business data and the report used by the UI remain untouched.
+        String key = "test_" + UUID.randomUUID().toString().replace("-", "");
+        String reportId = "operations:" + key;
+        String routes = "/api/report-definitions/operations/" + key;
+        String sourceUrl = System.getenv("SOURCE_OPERATIONS_URL");
+        assertNotNull(sourceUrl, "Run npm run infra:up to prepare the two demo source databases");
+        var uri = URI.create(sourceUrl);
+        assertTrue(List.of("127.0.0.1", "localhost").contains(uri.getHost()) && uri.getPort() == 5433 &&
+            uri.getPath().equals("/operations"), "The authoring scenario requires the local Compose demo on port 5433");
+        String jdbc = "jdbc:postgresql://" + uri.getHost() + ":" + uri.getPort() + uri.getRawPath();
+        var filter = Map.<String,Object>of("from_date", "2026-11-01", "to_date", "2026-11-01",
+            "department", "007", "min_amount", "0.00", "operation_state", "posted");
+        try (var owner = DriverManager.getConnection(jdbc, "source_admin", System.getenv("POSTGRES_PASSWORD"));
+             var author = owner.createStatement()) {
+            try {
+                try (var create = owner.prepareStatement("""
+                    INSERT INTO reporting.definitions(report_key, version, status, revision, function_name, metadata)
+                    SELECT ?, 1, 'published', 1, function_name, metadata FROM reporting.definitions
+                    WHERE report_key='summary' AND version=1
+                    """)) {
+                    create.setString(1, key);
+                    assertEquals(1, create.executeUpdate(), "The demo operations migration must have run");
+                }
+                var published = definition(reportId, 1);
+                // Omit operation_state to use PostgreSQL's 'posted' default; an explicit
+                // NULL removes that filter. Both submissions use the same generated data.
+                var optional = new java.util.LinkedHashMap<>(filter);
+                optional.remove("operation_state");
+                assertEquals(1, executeAndCount(published, optional));
+                optional.put("operation_state", null);
+                assertEquals(2, executeAndCount(published, optional));
+                optional.put("min_amount", "999999.00");
+                assertEquals(0, executeAndCount(published, optional));
+                var cloneReply = post(routes + "/1/clone", Map.of());
+                assertTrue(cloneReply.statusCode() == 200 || cloneReply.statusCode() == 201, cloneReply.body());
+                var draft = json(cloneReply);
+                assertEquals(2, draft.path("version").asInt(), draft.toString());
+                var edited = JSON.createObjectNode();
+                edited.put("revision", draft.path("revision").asInt());
+                edited.put("name", "Контроль операций v2");
+                edited.put("description", "Тест новой формулы суммы");
+                edited.set("fields", draft.path("fields"));
+                edited.set("testParameters", draft.path("testParameters"));
+                edited.put("nightOnly", false);
+                var editReply = send(routes + "/2", "PUT", edited.toString(), "application/json");
+                var saved = response(editReply, 200);
+                var diff = response(get(routes + "/2/diff"), 200);
+                assertEquals(published.path("name"), diff.path("before").path("name"));
+                assertEquals(saved.path("name"), diff.path("after").path("name"));
+
+                // The migration creates a version-specific implementation. Switching the draft
+                // to that function cannot affect any accepted job for the first definition.
+                changeFormula(author, key, 1);
+                try (var update = owner.prepareStatement("""
+                    UPDATE reporting.definitions SET function_name=?, revision=revision+1
+                    WHERE report_key=? AND version=2 AND status='draft'
+                    """)) {
+                    update.setString(1, key);
+                    update.setString(2, key);
+                    assertEquals(1, update.executeUpdate());
+                }
+                draft = definition(reportId, 2);
+                var trialRequest = jobRequest(draft, filter, true);
+                long trial = response(post("/api/jobs", trialRequest), 201).path("id").asLong();
+                finishJob(trial);
+                assertOperationsWorkbook(trial, "Контроль операций v2", "1001.25");
+
+                // A calculation change with the same signature invalidates the successful trial.
+                changeFormula(author, key, 2);
+                Map<String,Object> publication = Map.of("revision", draft.path("revision").asInt(), "jobId", trial);
+                assertEquals("TRIAL_REQUIRED", response(post(routes + "/2/publish", publication), 409)
+                    .path("error").path("code").asText());
+                var jobs = context.getBean(ReportRepository.class).jdbc();
+                jobs.update("UPDATE jobs SET owner_id='another_tester' WHERE id=?", trial);
+                response(get("/api/jobs/" + trial + "/download"), 404);
+                trial = response(post("/api/jobs", trialRequest), 201).path("id").asLong();
+                finishJob(trial);
+                assertOperationsWorkbook(trial, "Контроль операций v2", "1002.25");
+
+                var requestV1 = jobRequest(published, filter, false);
+                long queued = response(post("/api/jobs", requestV1), 201).path("id").asLong();
+                assertEquals("queued", response(get("/api/jobs/" + queued), 200).path("status").asText());
+                publication = Map.of("revision", draft.path("revision").asInt(), "jobId", trial);
+                response(post(routes + "/2/publish", publication), 200);
+                response(post(routes + "/2/publish", publication), 200);
+                var stale = response(post("/api/jobs", requestV1), 409);
+                assertEquals("STALE_FORM", stale.path("error").path("code").asText());
+                finishJob(queued);
+                assertOperationsWorkbook(queued, published.path("name").asText(), "1000.25");
+
+                var requestV2 = jobRequest(definition(reportId, 2), filter, false);
+                long latest = response(post("/api/jobs", requestV2), 201).path("id").asLong();
+                finishJob(latest);
+                assertOperationsWorkbook(latest, "Контроль операций v2", "1002.25");
+            } finally {
+                try (var cleanup = owner.prepareStatement("DELETE FROM reporting.definitions WHERE report_key=?")) {
+                    cleanup.setString(1, key);
+                    cleanup.executeUpdate();
+                }
+                author.execute("DROP FUNCTION IF EXISTS reporting." + key + "(date,date,text,text,numeric)");
+            }
+        }
+    }
+
+    private static int executeAndCount(JsonNode definition, Map<String,Object> parameters) throws Exception {
+        long id = response(post("/api/jobs", jobRequest(definition, parameters, false)), 201).path("id").asLong();
+        finishJob(id);
+        return response(get("/api/jobs/" + id), 200).path("result").path("rowCount").asInt(-1);
+    }
+
+    private static void changeFormula(java.sql.Statement author, String function, int surcharge) throws Exception {
+        author.execute("""
+            CREATE OR REPLACE FUNCTION reporting.%s(from_date date, to_date date, department text DEFAULT NULL,
+                operation_state text DEFAULT 'posted', min_amount numeric DEFAULT 0)
+            RETURNS TABLE(op_date date, branch_code text, account_no text, state_label text, amount numeric)
+            LANGUAGE sql STABLE AS $fn$
+                SELECT op_date, branch_code, account_no, state_label, amount + %d
+                FROM reporting.operations_v1(from_date, to_date, department, operation_state, min_amount)
+            $fn$
+            """.formatted(function, surcharge));
+    }
+
+    private static JsonNode response(HttpResponse<String> response, int expectedStatus) throws Exception {
+        assertEquals(expectedStatus, response.statusCode(), response.body());
+        return json(response);
+    }
+
+    private static JsonNode definition(String reportId, int version) throws Exception {
+        var definitions = response(get("/api/report-definitions"), 200).path("items");
+        for (var item : definitions) {
+            if (reportId.equals(item.path("id").asText()) && version == item.path("version").asInt()) return item;
+        }
+        throw new AssertionError("Missing source definition " + reportId + " v" + version);
+    }
+
+    private static Map<String,Object> jobRequest(JsonNode definition, Map<String,Object> parameters, boolean trial) {
+        return Map.of("reportId", definition.path("id").asText(), "definitionVersion", definition.path("version").asInt(),
+            "revision", definition.path("revision").asInt(), "parameters", parameters, "trial", trial);
+    }
+
+    private static void finishJob(long jobId) throws Exception {
+        var engine = context.getBean(ReportExecutionService.class);
+        var repository = context.getBean(ReportRepository.class);
+        for (int i = 0; i < 12; i++) {
+            var job = repository.get(jobId);
+            if (job.status().equals("completed")) return;
+            assertNotEquals("failed", job.status(), String.valueOf(job.error()));
+            engine.tick();
+        }
+        fail("Job " + jobId + " did not complete");
+    }
+
+    /** Check the downloaded worksheet cells, including their Excel types and precision. */
+    private static void assertOperationsWorkbook(long jobId, String reportName, String expectedAmount) throws Exception {
+        var download = HTTP.send(HttpRequest.newBuilder(base.resolve("/api/jobs/" + jobId + "/download"))
+            .timeout(Duration.ofSeconds(30)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, download.statusCode());
+        var sheets = new java.util.HashMap<String,org.w3c.dom.Document>();
+        var factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(download.body()))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (entry.getName().startsWith("xl/worksheets/") && entry.getName().endsWith(".xml")) {
+                    sheets.put(entry.getName(), factory.newDocumentBuilder().parse(new ByteArrayInputStream(zip.readAllBytes())));
+                }
+            }
+        }
+        var parameters = sheets.get("xl/worksheets/sheet1.xml");
+        assertTrue(parameters.getDocumentElement().getTextContent().contains(reportName));
+        var rows = sheets.get("xl/worksheets/sheet2.xml").getElementsByTagName("row");
+        assertEquals(2, rows.getLength(), "Exactly one data row should pass the selected filters");
+        var cells = ((Element) rows.item(1)).getElementsByTagName("c");
+        assertEquals(5, cells.getLength());
+        var date = (Element) cells.item(0);
+        assertEquals(Long.toString(ChronoUnit.DAYS.between(LocalDate.of(1899, 12, 30), LocalDate.of(2026, 11, 1))),
+            date.getTextContent(), "Native Excel date without time");
+        for (var expected : Map.of(1, "007", 2, "100000000000000001", 3, "Проведена").entrySet()) {
+            var cell = (Element) cells.item(expected.getKey());
+            assertEquals("inlineStr", cell.getAttribute("t"));
+            assertEquals(expected.getValue(), cell.getTextContent());
+        }
+        var amount = (Element) cells.item(4);
+        assertNotEquals("inlineStr", amount.getAttribute("t"));
+        assertEquals(0, new BigDecimal(expectedAmount).compareTo(new BigDecimal(amount.getTextContent())));
     }
 
     private static HttpResponse<String> get(String path) throws Exception { return send(path, "GET", null, null); }

@@ -150,6 +150,22 @@ class BatchIntegrationTest {
     }
 
     @Test
+    void revokedDepartmentPreventsQueuedReadAndRestart() throws Exception {
+        try (var fixture = new Fixture()) {
+            var queued = fixture.create("turnovers", PERIOD);
+            fixture.jdbc().update("UPDATE report_access SET departments=ARRAY['6001'] WHERE actor_id='demo'");
+            assertEquals(403, assertThrows(ApiException.class, () -> fixture.create("turnovers", PERIOD)).status());
+            var failed = fixture.drive(queued.id(), "failed");
+            assertEquals("ACCESS_DENIED", failed.error().get("code"));
+            verify(fixture.pipeline(), never()).extract(anyString(), anyMap(), anyString());
+            assertEquals(403, assertThrows(ApiException.class, () -> fixture.engine().restart(queued.id())).status());
+            fixture.jdbc().update("UPDATE report_access SET departments=ARRAY['6000'] WHERE actor_id='demo'");
+            fixture.engine().restart(queued.id());
+            fixture.assertWorkbook(fixture.drive(queued.id(), "completed"));
+        }
+    }
+
+    @Test
     void retentionRemovesFinalAndIntermediateObjectsButPreservesHistory() throws Exception {
         try (var fixture = new Fixture()) {
             var created = fixture.create("turnovers", PERIOD);

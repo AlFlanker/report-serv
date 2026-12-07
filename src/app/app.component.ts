@@ -16,12 +16,15 @@ import { NzSelectModule } from 'ng-zorro-antd/select';
 import { NzSpinModule } from 'ng-zorro-antd/spin';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { Catalog, JobList, JobStatus, ReportDefinition, ReportJob, ReportNotification, ReportParameters, ReportStepStatus, TimeWindow } from './models';
+import { CatalogFieldsComponent } from './catalog-fields.component';
+import { ReportLibraryComponent } from './report-library.component';
+import { fieldDefaults, validateFields, FieldValues } from './source-report';
 import { StatusBadgeComponent } from './status-badge.component';
 
 @Component({
   selector: 'app-root',
   imports: [FormsModule, NzAlertModule, NzButtonModule, NzDatePickerModule, NzDrawerModule, NzIconModule,
-    NzInputModule, NzModalModule, NzPaginationModule, NzSelectModule, NzSpinModule, NzTableModule, StatusBadgeComponent],
+    NzInputModule, NzModalModule, NzPaginationModule, NzSelectModule, NzSpinModule, NzTableModule, StatusBadgeComponent, CatalogFieldsComponent, ReportLibraryComponent],
   templateUrl: './app.component.html', styleUrl: './app.component.css',
 })
 export class AppComponent {
@@ -46,6 +49,9 @@ export class AppComponent {
   readonly restartError = signal('');
   readonly restartingId = signal<number | null>(null);
   readonly selectedJob = signal<ReportJob | null>(null);
+  readonly libraryOpen = signal(false);
+  readonly dynamicValues = signal<FieldValues>({});
+  readonly staleForm = signal(false);
   readonly modalOpen = signal(false);
   readonly step = signal(1);
   readonly selectedReport = signal<ReportDefinition | null>(null);
@@ -144,12 +150,13 @@ export class AppComponent {
       next: catalog => { this.catalog.set(catalog); this.serverOffset = new Date(catalog.serverTime).getTime() - Date.now(); },
       error: () => { /* Existing catalogue remains usable; server validates scheduling. */ },
     });
-    this.selectedReport.set(null); this.reportSearch.set(''); this.step.set(1);
+    this.staleForm.set(false); this.selectedReport.set(null); this.reportSearch.set(''); this.step.set(1);
     this.submitError.set(''); this.showValidation.set(false); this.modalOpen.set(true);
   }
   selectReport(report: ReportDefinition): void { this.selectedReport.set(report); }
   nextStep(): void {
     if (!this.selectedReport()) return;
+    this.dynamicValues.set(fieldDefaults(this.selectedReport()?.fields ?? []));
     const yesterday = new Date(`${this.moscowDate()}T12:00:00`);
     yesterday.setDate(yesterday.getDate() - 1);
     this.endDate = yesterday; this.startDate = new Date(yesterday.getFullYear(), yesterday.getMonth(), 1, 12);
@@ -188,6 +195,7 @@ export class AppComponent {
   validationError(): string {
     const report = this.selectedReport();
     if (!report) return 'Выберите отчёт.';
+    if (report.parameterType === 'dynamic') return validateFields(report.fields ?? [], this.dynamicValues(), report.rules);
     if (!this.department) return 'Выберите подразделение.';
     if (report.parameterType === 'date') {
       if (this.dateInputErrors.asOfDate) return this.dateInputErrors.asOfDate;
@@ -207,18 +215,23 @@ export class AppComponent {
     this.showValidation.set(true);
     if (this.validationError() || this.saving()) return;
     const report = this.selectedReport()!;
-    const parameters: ReportParameters = { department: this.department };
-    if (report.parameterType === 'date') parameters.asOfDate = this.dateValue(this.asOfDate!);
-    else { parameters.startDate = this.dateValue(this.startDate!); parameters.endDate = this.dateValue(this.endDate!); }
-    if (report.requiresAccount) parameters.account = this.account.trim();
+    let parameters: FieldValues | ReportParameters;
+    if (report.parameterType === 'dynamic') parameters = this.dynamicValues();
+    else {
+      parameters = { department: this.department };
+      if (report.parameterType === 'date') parameters.asOfDate = this.dateValue(this.asOfDate!);
+      else { parameters.startDate = this.dateValue(this.startDate!); parameters.endDate = this.dateValue(this.endDate!); }
+      if (report.requiresAccount) parameters.account = this.account.trim();
+    }
     this.saving.set(true); this.submitError.set('');
-    this.http.post<ReportJob>('/api/jobs', { reportId: report.id, parameters }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.http.post<ReportJob>('/api/jobs', { reportId: report.id, parameters,
+      ...(report.parameterType === 'dynamic' ? { definitionVersion: report.version, revision: report.revision } : {}) }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: job => {
-        this.saving.set(false); this.modalOpen.set(false); this.highlightedId.set(job.id);
+        this.saving.set(false); this.modalOpen.set(false); this.libraryOpen.set(false); this.highlightedId.set(job.id);
         this.search = ''; this.status = ''; this.createdWindow = '7'; this.sort = 'desc'; this.page = 1; this.loadJobs();
         this.notices.success(`Задание №${job.id} добавлено в очередь`, 'О готовности сообщим в ЛК.', { nzDuration: 6000 });
       },
-      error: error => { this.saving.set(false); this.submitError.set(this.errorMessage(error, 'Не удалось создать задание. Попробуйте ещё раз.')); },
+      error: error => { this.saving.set(false); this.staleForm.set(error.status === 409); this.submitError.set(this.errorMessage(error, 'Не удалось создать задание. Попробуйте ещё раз.')); },
     });
   }
   openDetails(job: ReportJob): void {
@@ -297,6 +310,17 @@ export class AppComponent {
   time(value?: string): string { return value ? new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : '—'; }
   dateTime(value?: string): string { return value ? `${this.date(value)}, ${this.time(value)}` : '—'; }
   longDateTime(value?: string): string { return value ? `${new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(value))}, ${this.time(value)}` : '—'; }
+  jobFields(job: ReportJob): { label: string; value: string }[] {
+    const fields = job.fields ?? this.catalog()?.reports.find(report => report.id === job.reportId)?.fields ?? [];
+    return Object.entries(job.parameters).map(([key, value]) => {
+      const field = fields.find(item => item.key === key);
+      const label = field?.label ?? key;
+      if (value === null) return { label, value: 'NULL' };
+      const option = field?.options?.find(item => item.value === value);
+      const formatted = value === true ? 'Да' : value === false ? 'Нет' : String(value);
+      return { label, value: option?.label ?? formatted };
+    });
+  }
   period(job: ReportJob): string { return job.parameters.asOfDate ? `На ${this.dateOnly(job.parameters.asOfDate)}` : `${this.dateOnly(job.parameters.startDate)} — ${this.dateOnly(job.parameters.endDate)}`; }
   departmentName(id: string): string { const dep = this.catalog()?.departments.find(item => item.id === id); return dep ? `${dep.id} — ${dep.name}` : id; }
   fileSize(bytes = 0): string { return bytes >= 1048576 ? `${(bytes / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} МБ` : `${Math.max(1, Math.round(bytes / 1024)).toLocaleString('ru-RU')} КБ`; }

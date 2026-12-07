@@ -3,6 +3,7 @@ package dev.reportserv.batch;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.reportserv.config.SchemaOwner;
 import dev.reportserv.domain.ApiException;
+import dev.reportserv.domain.ReportAccess;
 import dev.reportserv.domain.ReportCatalog;
 import dev.reportserv.domain.ReportRecord;
 import dev.reportserv.pipeline.ReportPipeline;
@@ -42,6 +43,7 @@ public class ReportExecutionService implements ApplicationRunner {
     private final ObjectMapper mapper;
     private final ReportRepository reports;
     private final ReportCatalog catalog;
+    private final ReportAccess access;
     private final ReportStorage storage;
     private final ReportPipeline pipeline;
     private final ReportPlanRegistry plans;
@@ -65,10 +67,11 @@ public class ReportExecutionService implements ApplicationRunner {
     public ReportExecutionService(ReportRepository reports, ReportCatalog catalog, ReportStorage storage,
                                   ReportPipeline pipeline, ReportPlanRegistry plans, SchemaOwner owner,
                                   JobRepository batch, JobExplorer explorer, JobLauncher launcher,
-                                  PlatformTransactionManager transactionManager,
+                                  PlatformTransactionManager transactionManager, ReportAccess access,
                                   @Value("${SEED_DEMO:true}") boolean seedDemo,
                                   @Value("${BATCH_SCHEDULING_ENABLED:true}") boolean scheduling,
                                   @Value("${REPORT_PROCESSING_DELAY_MS:4000}") long processingDelay) {
+        this.access = access;
         this.reports = reports; this.catalog = catalog; this.storage = storage; this.pipeline = pipeline;
         this.plans = plans; this.owner = owner; this.batch = batch; this.explorer = explorer; this.launcher = launcher;
         this.jdbc = reports.jdbc(); this.mapper = reports.json(); this.transactions = new TransactionTemplate(transactionManager);
@@ -114,10 +117,11 @@ public class ReportExecutionService implements ApplicationRunner {
                     long id = execution.getJobParameters().getLong("jobId");
                     ReportRecord report = reports.get(id);
                     owner.verify();
+                    access.check(report.ownerId(), report.trial(), report.parameters());
                     jdbc.update("UPDATE jobs SET stage=? WHERE id=? AND status='running' AND last_execution_id=?", stage.label(), id, execution.getId());
                     if (Thread.currentThread().isInterrupted() || stopping || !owner.isHealthy()) throw new JobInterruptedException("Report execution interrupted");
                     if (stage.kind() == ReportPlanRegistry.Kind.PUBLISH) {
-                        publish(report, artifact(id, stage.inputs().getFirst(), plan.version()), execution);
+                        publish(report, artifact(id, stage.inputs().getFirst(), report.definitionVersion()), execution);
                     } else {
                         Map<String,Object> artifact = ensureArtifact(report, stage, execution.getId());
                         var checkpoint = contribution.getStepExecution().getExecutionContext();
@@ -158,9 +162,11 @@ public class ReportExecutionService implements ApplicationRunner {
         registerCleanup(key, "upload");
         try {
             ReportPipeline.Artifact generated = switch (stage.kind()) {
-                case EXTRACT -> pipeline.extract(stage.sourceReportId() == null ? report.reportId() : stage.sourceReportId(), report.parameters(), key);
+                case EXTRACT -> report.definitionSnapshot() == null
+                    ? pipeline.extract(stage.sourceReportId() == null ? report.reportId() : stage.sourceReportId(), report.parameters(), key)
+                    : pipeline.extractSource(report.definitionSnapshot(), report.parameters(), key);
                 case COMPOSE -> pipeline.compose(stage.inputs().stream().map(input -> (String) artifact(report.id(), input, report.definitionVersion()).get("object_key")).toList(), key);
-                case RENDER -> pipeline.render(catalog.get(report.reportId()).name(), report.parameters(),
+                case RENDER -> pipeline.render(report.name(catalog), report.parameters(),
                     (String) artifact(report.id(), stage.inputs().getFirst(), report.definitionVersion()).get("object_key"), key);
                 default -> throw new IllegalStateException("Unsupported artifact stage");
             };
@@ -194,7 +200,7 @@ public class ReportExecutionService implements ApplicationRunner {
         owner.verify();
         Instant completed = catalog.now();
         Map<String,Object> result = new LinkedHashMap<>();
-        result.put("fileName", "report-" + report.id() + "-" + report.reportId() + ".xlsx");
+        result.put("fileName", "report-" + report.id() + "-" + report.reportId().replace(':', '-') + ".xlsx");
         result.put("sizeBytes", artifact.get("size_bytes")); result.put("rowCount", artifact.get("row_count"));
         result.put("storage", "s3"); result.put("bucket", storage.bucket()); result.put("key", artifact.get("object_key"));
         transactions.executeWithoutResult(status -> {
@@ -223,8 +229,15 @@ public class ReportExecutionService implements ApplicationRunner {
             return;
         }
         Instant at = catalog.now();
-        String code = execution.getAllFailureExceptions().stream().anyMatch(error -> hasCode(error, "REPORT_FORMAT_MISMATCH")) ? "REPORT_FORMAT_MISMATCH" : "REPORT_STEP_FAILED";
-        String message = code.equals("REPORT_FORMAT_MISMATCH") ? "Полученные данные не соответствуют формату отчета. Файл не создан." : "Не удалось выполнить шаг отчета. Можно повторить выполнение с сохраненных результатов.";
+        String code = List.of("ACCESS_DENIED", "REPORT_FORMAT_MISMATCH", "SOURCE_UNAVAILABLE").stream()
+            .filter(candidate -> execution.getAllFailureExceptions().stream().anyMatch(error -> hasCode(error, candidate)))
+            .findFirst().orElse("REPORT_STEP_FAILED");
+        String message = switch (code) {
+            case "ACCESS_DENIED" -> "Права доступа к данным отозваны.";
+            case "REPORT_FORMAT_MISMATCH" -> "Полученные данные не соответствуют формату отчета. Файл не создан.";
+            case "SOURCE_UNAVAILABLE" -> "Источник данных временно недоступен.";
+            default -> "Не удалось выполнить шаг отчета. Можно повторить выполнение с сохраненных результатов.";
+        };
         transactions.executeWithoutResult(status -> {
             int changed = jdbc.update("UPDATE jobs SET status='failed',stage='Ошибка выполнения шага',completed_at=?,error_json=?::jsonb,ready_at=NULL WHERE id=? AND status='running' AND last_execution_id=?",
                 ts(at), json(Map.of("code", code, "message", message, "at", at.toString())), id, execution.getId());
@@ -259,10 +272,9 @@ public class ReportExecutionService implements ApplicationRunner {
                 if (readyAt == null || !readyAt.toInstant().isAfter(catalog.now())) launch(((Number) row.get("id")).longValue(), true);
                 return;
             }
-            for (var row : jdbc.queryForList("SELECT id,report_id,definition_version FROM jobs WHERE status='queued' ORDER BY created_at,id")) {
-                if (catalog.get((String) row.get("report_id")).nightOnly() && !catalog.inNightWindow(catalog.now())) continue;
-                long id = ((Number) row.get("id")).longValue();
-                if (!plans.supports(((Number) row.get("definition_version")).intValue())) {
+            for (var candidate : reports.queuedCandidates(catalog.inNightWindow(catalog.now()))) {
+                long id = candidate.id();
+                if (!plans.supports(candidate.planVersion())) {
                     jdbc.update("UPDATE jobs SET status='failed',stage='Версия отчета недоступна',error_json=?::jsonb WHERE id=?", json(Map.of("code", "DEFINITION_UNAVAILABLE", "message", "Версия отчета недоступна. Создайте новое задание.", "at", catalog.now().toString())), id);
                     continue;
                 }
@@ -275,7 +287,7 @@ public class ReportExecutionService implements ApplicationRunner {
 
     private void launch(long id, boolean notify) throws Exception {
         ReportRecord report = reports.get(id);
-        Job job = jobs.get(report.definitionVersion());
+        Job job = jobs.get(report.planVersion());
         if (job == null) throw new IllegalStateException("Report definition is unavailable");
         var parameters = new JobParametersBuilder().addLong("jobId", id, true)
             .addLong("definitionVersion", (long) report.definitionVersion(), true)
@@ -290,7 +302,7 @@ public class ReportExecutionService implements ApplicationRunner {
 
     public boolean canRestart(long id) {
         ReportRecord report = reports.get(id);
-        if (!report.status().equals("failed") || report.batchInstanceId() == null || !plans.supports(report.definitionVersion())) return false;
+        if (!report.status().equals("failed") || report.batchInstanceId() == null || !plans.supports(report.planVersion())) return false;
         Instant failedAt = report.completedAt() == null ? report.createdAt() : report.completedAt();
         if (!failedAt.plus(catalog.retentionDays(), ChronoUnit.DAYS).isAfter(catalog.now())) return false;
         Integer expired = jdbc.queryForObject("SELECT count(*) FROM job_artifacts WHERE job_id=? AND expires_at<=?", Integer.class, id, ts(catalog.now()));
@@ -305,6 +317,7 @@ public class ReportExecutionService implements ApplicationRunner {
     }
 
     public Map<String,Object> restart(long id) {
+        access.checkOwner(reports.get(id));
         if (!canRestart(id)) throw new ApiException(409, "RESTART_NOT_ALLOWED", "Повторное выполнение недоступно. Создайте новое задание.");
         int changed = jdbc.update("UPDATE jobs SET status='queued',stage='Ожидает повторного запуска',completed_at=NULL,error_json=NULL,ready_at=NULL WHERE id=? AND status='failed'", id);
         if (changed != 1) throw new ApiException(409, "RESTART_NOT_ALLOWED", "Задание уже запущено.");
@@ -313,11 +326,11 @@ public class ReportExecutionService implements ApplicationRunner {
 
     public List<Map<String,Object>> steps(long id) {
         ReportRecord report = reports.get(id);
-        if (report.batchInstanceId() == null || !plans.supports(report.definitionVersion())) return List.of();
+        if (report.batchInstanceId() == null || !plans.supports(report.planVersion())) return List.of();
         var executions = new ArrayList<>(explorer.getJobExecutions(explorer.getJobInstance(report.batchInstanceId())));
         executions.sort(Comparator.comparing(JobExecution::getId));
         Map<String,Map<String,Object>> result = new LinkedHashMap<>();
-        for (var stage : plans.get(report.definitionVersion()).stages()) {
+        for (var stage : plans.get(report.planVersion()).stages()) {
             var item = new LinkedHashMap<String,Object>(); item.put("name", stage.name()); item.put("label", stage.label()); item.put("status", "pending"); result.put(stage.name(), item);
         }
         int attempt = 0;

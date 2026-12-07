@@ -193,3 +193,6 @@ h1 { font-size: 28px; font-weight: 600; line-height: 38px; margin: 0 0 4px; lett
   .detail-section dl > div { grid-template-columns: 1fr; gap: 5px; }
   .load-error { flex-wrap: wrap; }
 }
+.heading-actions {display:flex; gap:12px; flex-wrap:wrap; justify-content:flex-end}
+.source-label {color:var(--primary);font-size:12px;line-height:18px}
+@media (max-width:600px) {.heading-actions {width:100%}.heading-actions button {flex:1 1 auto}.heading-actions .new-report {width:auto}}

@@ -1,6 +1,8 @@
 package dev.reportserv.api;
 
 import dev.reportserv.batch.ReportExecutionService;
+import dev.reportserv.catalog.SourceCatalog;
+import dev.reportserv.domain.ReportAccess;
 import dev.reportserv.domain.ApiException;
 import dev.reportserv.domain.ReportCatalog;
 import dev.reportserv.domain.ReportRecord;
@@ -34,13 +36,17 @@ public class ReportController {
     private final ReportCatalog catalog;
     private final ReportExecutionService executions;
     private final ReportStorage storage;
+    private final SourceCatalog sources;
+    private final ReportAccess access;
 
     public ReportController(ReportRepository repository, ReportCatalog catalog,
-                            ReportExecutionService executions, ReportStorage storage) {
+                            ReportExecutionService executions, ReportStorage storage, SourceCatalog sources, ReportAccess access) {
         this.repository = repository;
         this.catalog = catalog;
         this.executions = executions;
         this.storage = storage;
+        this.sources = sources;
+        this.access = access;
     }
 
     @GetMapping("/health")
@@ -59,7 +65,7 @@ public class ReportController {
     }
 
     @GetMapping("/catalog")
-    public Map<String, Object> catalog() { return catalog.view(); }
+    public Map<String, Object> catalog() { return catalog.view(sources.list(false).items()); }
 
     @GetMapping("/jobs")
     public Map<String, Object> jobs(@RequestParam Map<String, String> query) {
@@ -71,6 +77,17 @@ public class ReportController {
     @PostMapping(value = "/jobs", consumes = "application/json")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> create(@RequestBody Map<String, Object> body) {
+        if (body != null && body.get("reportId") instanceof String id && id.contains(":")) {
+            if (body.containsKey("trial") && !(body.get("trial") instanceof Boolean))
+                throw new ApiException(400, "INVALID_REQUEST", "Некорректный тип запуска.");
+            boolean trial = Boolean.TRUE.equals(body.get("trial"));
+            var job = sources.accept(body, trial, validated -> {
+                var snapshot = validated.snapshot();
+                return repository.createSource(id, ((Number) snapshot.get("version")).intValue(),
+                    snapshot, validated.parameters(), trial, catalog.now());
+            });
+            return view(job, true);
+        }
         var validated = catalog.validate(body);
         return view(repository.create(validated.definition(), validated.parameters(), catalog.now()), true);
     }
@@ -78,28 +95,28 @@ public class ReportController {
     @GetMapping("/jobs/{id}")
     public Map<String, Object> job(@PathVariable long id) {
         requireId(id);
-        return view(repository.get(id), true);
+        return view(owned(id), true);
     }
 
     @GetMapping("/jobs/{id}/steps")
     public Map<String, Object> steps(@PathVariable long id) {
         requireId(id);
-        repository.get(id);
+        owned(id);
         return Map.of("items", executions.steps(id), "canRestart", executions.canRestart(id));
     }
 
     @PostMapping("/jobs/{id}/restart")
     public Map<String, Object> restart(@PathVariable long id) {
         requireId(id);
-        repository.get(id);
+        owned(id);
         executions.restart(id);
-        return view(repository.get(id), true);
+        return view(owned(id), true);
     }
 
     @GetMapping("/jobs/{id}/download")
     public void download(@PathVariable long id, HttpServletResponse response) throws IOException {
         requireId(id);
-        var job = repository.get(id);
+        var job = owned(id);
         if (!"completed".equals(job.status())) throw new ApiException(409, "RESULT_NOT_READY", "Файл еще не готов.");
         if (job.expiresAt() != null && !job.expiresAt().isAfter(catalog.now())) {
             throw new ApiException(410, "RESULT_EXPIRED", "Срок хранения файла истек. Сформируйте новый отчет.");
@@ -146,11 +163,16 @@ public class ReportController {
     }
 
     public Map<String, Object> view(ReportRecord job, boolean details) {
-        var definition = catalog.get(job.reportId());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", job.id());
         result.put("reportId", job.reportId());
-        result.put("reportName", definition.name());
+        result.put("reportName", job.name(catalog));
+        if (job.definitionSnapshot() != null) {
+            result.put("source", job.definitionSnapshot().get("source"));
+            result.put("revision", job.definitionSnapshot().get("revision"));
+            result.put("trial", job.trial());
+            result.put("fields", job.definitionSnapshot().get("fields"));
+        }
         result.put("parameters", job.parameters());
         result.put("status", job.status());
         result.put("stage", job.stage());
@@ -166,7 +188,7 @@ public class ReportController {
             result.put("result", metadata);
         }
         if (job.error() != null) result.put("error", job.error());
-        if (job.status().equals("queued") && definition.nightOnly()) result.put("nextWindow", catalog.nextWindow(catalog.now()));
+        if (job.status().equals("queued") && job.nightOnly(catalog)) result.put("nextWindow", catalog.nextWindow(catalog.now()));
         result.put("definitionVersion", job.definitionVersion());
         if (job.batchInstanceId() != null) result.put("batchInstanceId", job.batchInstanceId());
         if (job.lastExecutionId() != null) result.put("executionId", job.lastExecutionId());
@@ -175,6 +197,12 @@ public class ReportController {
             result.put("canRestart", executions.canRestart(job.id()));
         }
         return result;
+    }
+
+    private ReportRecord owned(long id) {
+        ReportRecord job = repository.get(id);
+        access.checkOwner(job);
+        return job;
     }
 
     private static void putTime(Map<String, Object> target, String key, Instant instant) { if (instant != null) target.put(key, instant.toString()); }

@@ -53,6 +53,34 @@ class StreamingWorkbookTest {
     }
 
     @Test
+    void postgresWorksheetPreservesLongNumbersAndUsesDateAndBooleanCells() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        var record = Map.<String, Object>of("id", 123456789012345678L,
+            "money", new java.math.BigDecimal("42.01"), "day", java.time.LocalDate.of(2026, 11, 1), "active", true);
+        var rows = List.of(record).iterator();
+        var cols = List.of(new StreamingWorkbook.Column("id", "Номер", 24),
+            new StreamingWorkbook.Column("money", "Сумма", 16), new StreamingWorkbook.Column("day", "Дата", 14),
+            new StreamingWorkbook.Column("active", "Доступно", 12));
+        assertEquals(1, StreamingWorkbook.write(bytes, "Проверка", Map.of(),
+            List.of(new StreamingWorkbook.Detail("Код", "007")), cols, () -> rows.hasNext() ? rows.next() : null));
+        Map<String, byte[]> entries = new HashMap<>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) entries.put(entry.getName(), zip.readAllBytes());
+        }
+        var parameters = parse(entries.get("xl/worksheets/sheet1.xml"));
+        assertEquals("007", cell(parameters, "B3").getTextContent());
+        var data = parse(entries.get("xl/worksheets/sheet2.xml"));
+        assertEquals("inlineStr", cell(data, "A2").getAttribute("t"));
+        assertEquals("123456789012345678", cell(data, "A2").getTextContent());
+        assertEquals("42.01", cell(data, "B2").getTextContent());
+        assertEquals("2", cell(data, "C2").getAttribute("s"));
+        assertEquals("46327", cell(data, "C2").getTextContent());
+        assertEquals("b", cell(data, "D2").getAttribute("t"));
+        assertEquals("1", cell(data, "D2").getTextContent());
+    }
+
+    @Test
     void blockedOutputStopsLazySourceAndInterruptionTerminatesGeneration() throws Exception {
         AtomicInteger produced = new AtomicInteger();
         CountDownLatch blocked = new CountDownLatch(1);

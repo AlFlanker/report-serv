@@ -22,7 +22,7 @@
     "s3:up": "node scripts/setup-local-s3.mjs && node scripts/setup-local-postgres.mjs && docker compose up -d --wait s3 && node --env-file=.env scripts/init-s3.mjs",
     "s3:down": "docker compose down",
     "db:up": "node scripts/setup-local-s3.mjs && node scripts/setup-local-postgres.mjs && docker compose up -d --wait postgres",
-    "infra:up": "node scripts/setup-local-s3.mjs && node scripts/setup-local-postgres.mjs && docker compose up -d --wait s3 postgres && node --env-file=.env scripts/init-s3.mjs",
+    "infra:up": "node scripts/setup-local-s3.mjs && node scripts/setup-local-postgres.mjs && docker compose up -d --wait s3 postgres operations inventory && node --env-file=.env scripts/init-s3.mjs",
     "db:migrate:sqlite": "node --env-file-if-exists=.env scripts/migrate-sqlite.mjs",
     "docker:up": "node scripts/docker-up.mjs",
     "docker:build": "node scripts/build-docker.mjs"

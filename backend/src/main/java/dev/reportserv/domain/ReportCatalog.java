@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,8 +61,10 @@ public class ReportCatalog {
             "end", date.atTime(6, 0).atZone(MOSCOW).toInstant().toString());
     }
 
-    public Map<String, Object> view() {
-        return Map.of("reports", DEFINITIONS, "departments", departments(),
+    public Map<String, Object> view(List<Map<String, Object>> sourceReports) {
+        var reports = new ArrayList<Object>(sourceReports);
+        reports.addAll(DEFINITIONS);
+        return Map.of("reports", reports, "departments", departments(),
             "config", Map.of("maxPeriodDays", maxPeriodDays, "retentionDays", retentionDays,
                 "timeZone", "Europe/Moscow", "nightStartHour", 0, "nightEndHour", 6),
             "serverTime", now().toString(), "nextNightWindow", nextWindow(now()));

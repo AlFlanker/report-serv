@@ -5,8 +5,11 @@
 <main class="page">
   <div class="page-heading">
     <div><h1>Формирование отчетов</h1><p>Запускайте отчеты и скачивайте результаты в Excel.</p></div>
-    <button nz-button nzType="primary" class="new-report" data-testid="new-report" [disabled]="!catalog()" (click)="openCreate()">Новый отчет</button>
+    <div class="heading-actions"><button nz-button (click)="libraryOpen.set(!libraryOpen())">{{ libraryOpen() ? 'Мои задания' : 'Управление каталогом' }}</button><button nz-button nzType="primary" class="new-report" data-testid="new-report" [disabled]="!catalog()" (click)="openCreate()">Новый отчет</button></div>
   </div>
+  @if (libraryOpen()) {
+    <app-report-library (catalogChanged)="loadCatalog()" (viewJob)="openDetails($event)" (downloadJob)="download($event)" />
+  } @else {
   <div class="section-bar">
     <h2 class="active-tab">Мои задания @if (allCount() > 0) { <span class="count">{{ allCount() }}</span> }</h2>
     @if (allCount() > 0) {
@@ -51,7 +54,9 @@
       <tbody>@for (job of jobs(); track job.id; let rowIndex = $index) {
         <tr [attr.data-testid]="'job-row-' + job.id" [class.new-job]="highlightedId() === job.id" [class.striped-row]="rowIndex % 2 === 1">
           <td><button class="report-link" (click)="openDetails(job)">{{ job.reportName }}</button><span class="job-id secondary">№ {{ job.id }}</span></td>
-          <td><div class="period">{{ period(job) }}</div><div class="secondary cell-subline">@if (job.parameters.account) { ЛС {{ job.parameters.account }} · {{ job.parameters.department }} } @else { Подразделение {{ job.parameters.department }} }</div></td>
+          <td>@if (job.source) { <div>{{ job.trial ? 'Пробный запуск' : job.source }} · v{{ job.definitionVersion }}</div>
+            <div class="secondary cell-subline">@for (field of jobFields(job).slice(0, 2); track field.label) { <div>{{ field.label }}: {{ field.value }}</div> }</div>
+          } @else { <div class="period">{{ period(job) }}</div><div class="secondary cell-subline">@if (job.parameters.account) { ЛС {{ job.parameters.account }} · {{ job.parameters.department }} } @else { Подразделение {{ job.parameters.department }} }</div> }</td>
           <td><div>{{ date(job.createdAt) }}</div><div class="secondary cell-subline">{{ time(job.createdAt) }}</div></td>
           <td><app-status-badge [status]="job.status" />@if (job.status === 'queued' || job.status === 'running') { <div class="secondary stage">{{ job.stage }}</div> }</td>
           <td>
@@ -69,6 +74,7 @@
     <ng-template #noMatches><div class="no-matches" data-testid="no-matches"><h3>Задания не найдены</h3><p>Попробуйте изменить запрос или фильтры.</p><button nz-button (click)="clearFilters()">Сбросить фильтры</button></div></ng-template>
     <footer class="table-footer"><span class="secondary">Показано {{ jobs().length }} из {{ total() }} заданий</span><div class="pagination-controls"><label class="visually-hidden" for="page-size-input">Заданий на странице</label><nz-select nzId="page-size-input" aria-label="Заданий на странице" [ngModel]="pageSize" (ngModelChange)="pageSizeChanged($event)"><nz-option [nzValue]="10" nzLabel="10 на странице" /><nz-option [nzValue]="20" nzLabel="20 на странице" /><nz-option [nzValue]="50" nzLabel="50 на странице" /></nz-select><nz-pagination [nzPageIndex]="page" [nzPageSize]="pageSize" [nzTotal]="total()" (nzPageIndexChange)="pageChanged($event)" /></div></footer>
   }
+  }
 </main>
 
 <nz-modal [nzVisible]="modalOpen()" nzTitle="Новый отчет" [nzWidth]="900" [nzFooter]="wizardFooter" nzClassName="report-modal" [nzMaskClosable]="false" [nzClosable]="!saving()" (nzOnCancel)="closeCreate()">
@@ -77,10 +83,10 @@
     @if (step() === 1) {
       <section class="catalog-step">
         <nz-input-wrapper><nz-icon nzInputSuffix nzType="search" /><input nz-input aria-label="Найти отчет по названию" placeholder="Найти отчет по названию" [ngModel]="reportSearch()" (ngModelChange)="reportSearch.set($event)" /></nz-input-wrapper>
-        <p class="catalog-caption secondary">Доступные отчеты · ПУР05</p>
+        <p class="catalog-caption secondary">Доступные отчеты</p>
         <div class="report-choices" role="radiogroup" aria-label="Доступные отчёты">@for (report of filteredReports(); track report.id) {
           <label class="report-choice" [class.selected]="selectedReport()?.id === report.id" [attr.data-testid]="'report-choice-' + report.id">
-            <nz-icon nzType="file-text" /><span class="report-choice-copy"><span class="choice-title">{{ report.name }}</span><span class="secondary">{{ report.description }}</span></span>
+            <nz-icon nzType="file-text" /><span class="report-choice-copy"><span class="choice-title">{{ report.name }}</span>@if (report.source) { <span class="source-label">{{ report.source }} · v{{ report.version }}</span> } @else { <span class="source-label">Демо · JSON</span> }<span class="secondary">{{ report.description }}</span></span>
             <span class="schedule" [class.night]="report.nightOnly">{{ report.nightOnly ? 'Ночной запуск' : 'В любое время' }}</span>
             <input type="radio" name="report" [value]="report.id" [checked]="selectedReport()?.id === report.id" (change)="selectReport(report)" [attr.aria-label]="report.name" />
           </label>
@@ -90,8 +96,12 @@
       <section class="parameters-step">
         <button class="back-link" data-testid="modal-back" (click)="backToReports()" [disabled]="saving()"><nz-icon nzType="left" /> Выбрать другой отчет</button>
         <h2>{{ report.name }}</h2><p class="report-description secondary">{{ report.description }}</p>
+        @if (report.source) { <p class="source-label">{{ report.source }} · версия {{ report.version }}</p> }
         <h3>Параметры отчета</h3>
         <div class="parameter-fields">
+          @if (report.parameterType === 'dynamic') {
+            <app-catalog-fields [fields]="report.fields ?? []" [(values)]="dynamicValues" [disabled]="saving()" />
+          } @else {
           @if (report.parameterType === 'period') {
             <div class="date-grid">
               <div class="form-field"><label for="start-date-input">Дата начала <span aria-hidden="true">*</span></label><nz-date-picker data-testid="start-date" nzId="start-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="startDate" (ngModelChange)="dateChanged('startDate', $event)" (input)="captureDate('startDate', $event)" (focusout)="commitDate('startDate')" [nzDisabled]="saving()" /></div>
@@ -103,9 +113,11 @@
           }
           <div class="form-field department-field"><label for="department-input">Подразделение <span aria-hidden="true">*</span></label><nz-select data-testid="department-select" nzId="department-input" [(ngModel)]="department" nzPlaceHolder="Выберите подразделение" [nzDisabled]="saving()">@for (dep of catalog()?.departments; track dep.id) { <nz-option [nzValue]="dep.id" [nzLabel]="dep.id + ' — ' + dep.name" /> }</nz-select></div>
           @if (report.requiresAccount) { <div class="form-field account-field"><label for="account-input">Лицевой счет <span aria-hidden="true">*</span></label><input nz-input id="account-input" data-testid="account-input" placeholder="Например, 03210001234" inputmode="numeric" maxlength="11" [(ngModel)]="account" [disabled]="saving()" /></div> }
+          }
         </div>
         @if (showValidation() && validationError()) { <div class="form-error" role="alert"><nz-alert nzType="error" [nzMessage]="validationError()" nzShowIcon /></div> }
         @if (submitError()) { <div class="form-error" role="alert"><nz-alert nzType="error" [nzMessage]="submitError()" nzShowIcon /></div> }
+        @if (staleForm()) { <button nz-button (click)="openCreate()">Обновить каталог и выбрать версию</button> }
         @if (report.nightOnly) { <div class="night-notice"><nz-icon nzType="moon" /><p>Запуск с 00:00 до 06:00 МСК. Ближайшее окно — {{ windowLabel(catalog()?.nextNightWindow) }}.<br>Точное время начала зависит от очереди.</p></div> }
         <div class="background-notice secondary"><nz-icon nzType="bell" /><p>После запуска можно закрыть вкладку. Задание сохранится,<br class="desktop-break"> о готовности отчета сообщим в ЛК.</p></div>
       </section>
@@ -147,7 +159,10 @@
             <button nz-button class="copy-support" (click)="copySupport(job)"><nz-icon [nzType]="supportCopied() ? 'check' : 'copy'" /> {{ supportCopied() ? 'Сведения скопированы' : 'Скопировать сведения' }}</button>
           }
         }
-        <section class="detail-section"><h3>Параметры</h3><dl><div class="parameter-period"><dt>{{ job.parameters.asOfDate ? 'Дата' : 'Период' }}</dt><dd>{{ period(job) }}</dd></div><div><dt>Подразделение</dt><dd>{{ departmentName(job.parameters.department) }}</dd></div>@if (job.parameters.account) { <div><dt>Лицевой счет</dt><dd>{{ job.parameters.account }}</dd></div> }</dl></section>
+        <section class="detail-section"><h3>Параметры</h3><dl>@if (job.source) {
+          <div><dt>Источник</dt><dd>{{ job.source }} · v{{ job.definitionVersion }} @if (job.trial) { · Пробный запуск }</dd></div>
+          @for (field of jobFields(job); track $index) { <div><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div> }
+          } @else { <div class="parameter-period"><dt>{{ job.parameters.asOfDate ? 'Дата' : 'Период' }}</dt><dd>{{ period(job) }}</dd></div><div><dt>Подразделение</dt><dd>{{ departmentName(job.parameters.department) }}</dd></div>@if (job.parameters.account) { <div><dt>Лицевой счет</dt><dd>{{ job.parameters.account }}</dd></div> } }</dl></section>
         @if (detailLoaded()) {
           <section class="detail-section steps-section" data-testid="job-steps" aria-labelledby="job-steps-heading">
             <h3 id="job-steps-heading">Шаги выполнения</h3>

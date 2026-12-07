@@ -19,6 +19,21 @@ x-s3-environment: &s3-environment
   S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run node scripts/setup-local-s3.mjs first}
   S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run node scripts/setup-local-s3.mjs first}
 
+x-source: &source
+  image: postgres@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        PGPASSWORD="$$SOURCE_SERVICE_PASSWORD" psql -h 127.0.0.1
+        -X -U report_service -d "$$POSTGRES_DB" -v ON_ERROR_STOP=1
+        -c 'SELECT 1 FROM reporting.definitions LIMIT 1' >/dev/null
+    interval: 3s
+    timeout: 3s
+    retries: 30
+    start_period: 10s
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
@@ -38,6 +53,36 @@ services:
       retries: 20
       start_period: 10s
     restart: unless-stopped
+
+  operations:
+    <<: *source
+    environment:
+      POSTGRES_USER: source_admin
+      POSTGRES_DB: operations
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the local setup script first}
+      SOURCE_SERVICE_PASSWORD: ${SOURCE_OPERATIONS_PASSWORD:?Run the local setup script first}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - operations-data:/var/lib/postgresql/data
+      - ./demo/sources:/opt/report-sources:ro
+      - ./demo/sources/init.sh:/docker-entrypoint-initdb.d/10-reports.sh:ro
+
+  inventory:
+    <<: *source
+    environment:
+      POSTGRES_USER: source_admin
+      POSTGRES_DB: inventory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the local setup script first}
+      SOURCE_SERVICE_PASSWORD: ${SOURCE_INVENTORY_PASSWORD:?Run the local setup script first}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
+      - ./demo/sources:/opt/report-sources:ro
+      - ./demo/sources/init.sh:/docker-entrypoint-initdb.d/10-reports.sh:ro
 
   s3:
     image: chrislusf/seaweedfs@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
@@ -91,13 +136,22 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       DATABASE_URL: ${DOCKER_DATABASE_URL:?Run node scripts/setup-local-postgres.mjs first}
+      SOURCE_OPERATIONS_URL: ${DOCKER_SOURCE_OPERATIONS_URL:?Run the local setup script first}
+      SOURCE_INVENTORY_URL: ${DOCKER_SOURCE_INVENTORY_URL:?Run the local setup script first}
       DATABASE_SCHEMA: ${DATABASE_SCHEMA:-public}
+      REPORT_ACTOR: ${REPORT_ACTOR:-demo}
+      REPORT_ROLE: ${REPORT_ROLE:-publisher}
+      REPORT_DEPARTMENTS: ${REPORT_DEPARTMENTS:-}
       SEED_DEMO: ${SEED_DEMO:-true}
       MAX_PERIOD_DAYS: ${MAX_PERIOD_DAYS:-31}
       RETENTION_DAYS: ${RETENTION_DAYS:-7}
     ports:
       - "127.0.0.1:3001:3001"
     depends_on:
+      operations:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       s3-init:
@@ -107,5 +161,7 @@ services:
 volumes:
   s3-data:
   postgres-data:
+  operations-data:
+  inventory-data:
   # Retain the previous SQLite volume for explicit migration/backup only.
   app-data:

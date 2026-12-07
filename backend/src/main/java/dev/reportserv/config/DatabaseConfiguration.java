@@ -28,6 +28,20 @@ public class DatabaseConfiguration {
             throw new IllegalArgumentException("DATABASE_SCHEMA must be a lowercase PostgreSQL identifier outside system schemas");
         }
         HikariConfig config = new HikariConfig();
+        configureUrl(config, value);
+        config.setMaximumPoolSize(10);
+        config.setMinimumIdle(1);
+        config.setConnectionTimeout(10_000);
+        config.setValidationTimeout(3_000);
+        config.setConnectionInitSql("SET search_path TO \"" + schema + "\"");
+        config.addDataSourceProperty("ApplicationName", "report-serv-batch");
+        config.addDataSourceProperty("connectTimeout", "10");
+        config.addDataSourceProperty("socketTimeout", "120");
+        config.addDataSourceProperty("tcpKeepAlive", "true");
+        return new HikariDataSource(config);
+    }
+
+    public static void configureUrl(HikariConfig config, String value) {
         try {
             if (value.startsWith("jdbc:postgresql:")) config.setJdbcUrl(value);
             else {
@@ -42,17 +56,7 @@ public class DatabaseConfiguration {
                 URI jdbc = new URI("postgresql", null, uri.getHost(), uri.getPort(), uri.getPath(), uri.getQuery(), null);
                 config.setJdbcUrl("jdbc:" + jdbc);
             }
-        } catch (Exception exception) { throw new IllegalArgumentException("DATABASE_URL must be a valid PostgreSQL connection URL"); }
-        config.setMaximumPoolSize(10);
-        config.setMinimumIdle(1);
-        config.setConnectionTimeout(10_000);
-        config.setValidationTimeout(3_000);
-        config.setConnectionInitSql("SET search_path TO \"" + schema + "\"");
-        config.addDataSourceProperty("ApplicationName", "report-serv-batch");
-        config.addDataSourceProperty("connectTimeout", "10");
-        config.addDataSourceProperty("socketTimeout", "120");
-        config.addDataSourceProperty("tcpKeepAlive", "true");
-        return new HikariDataSource(config);
+        } catch (Exception exception) { throw new IllegalArgumentException("Source must have a valid PostgreSQL connection URL"); }
     }
 
     @Bean
