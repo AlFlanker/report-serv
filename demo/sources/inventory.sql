@@ -32,6 +32,7 @@ VALUES ('summary', 1, 'published', 1, 'inventory_v1', $json${
   "fields": [
     {
       "key": "warehouse",
+      "nullLabel": "Все склады",
       "label": "Склад",
       "type": "select",
       "required": false,
@@ -47,8 +48,8 @@ VALUES ('summary', 1, 'published', 1, 'inventory_v1', $json${
         }
       ]
     },
-    { "key": "max_stock", "label": "Максимальный остаток, шт.", "type": "integer", "required": false, "default": 20 },
-    { "key": "active_only", "label": "Только активные позиции", "type": "boolean", "required": false, "default": true }
+    { "key": "max_stock", "nullLabel": "Без ограничения остатка", "label": "Максимальный остаток, шт.", "type": "integer", "required": false, "default": 20 },
+    { "key": "active_only", "nullLabel": "Включить неактивные позиции", "label": "Только активные позиции", "type": "boolean", "required": false, "default": true }
   ],
   "columns": [
     { "key": "sku", "label": "Артикул" },

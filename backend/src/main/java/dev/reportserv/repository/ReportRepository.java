@@ -52,6 +52,26 @@ public class ReportRepository {
         return rows.getFirst();
     }
 
+    // A publisher may use a successful run by an assigned tester. Only summary data is exposed.
+    private static final String PUBLICATION_TRIALS = """
+        FROM jobs WHERE trial AND status='completed' AND report_id=? AND definition_version=?
+            AND definition_snapshot->>'fingerprint'=?
+        """;
+
+    public record TrialSummary(long id, Instant completedAt, String ownerId, long rowCount) { }
+
+    public List<TrialSummary> publicationTrials(String reportId, int version, String fingerprint) {
+        String sql = "SELECT id,completed_at,owner_id,(result_metadata->>'rowCount')::bigint AS row_count "
+            + PUBLICATION_TRIALS + " ORDER BY completed_at DESC, id DESC";
+        return jdbc.query(sql, (rs, row) -> new TrialSummary(rs.getLong("id"), instant(rs, "completed_at"),
+            rs.getString("owner_id"), rs.getLong("row_count")), reportId, version, fingerprint);
+    }
+
+    public boolean isPublicationTrial(long jobId, String reportId, int version, String fingerprint) {
+        String sql = "SELECT EXISTS(SELECT 1 " + PUBLICATION_TRIALS + " AND id=?)";
+        return Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, reportId, version, fingerprint, jobId));
+    }
+
     public ReportRecord create(ReportDefinition definition, Map<String, Object> parameters, Instant now) {
         return insert(definition.id(), definition.version(), null, parameters, false, definition.nightOnly(), now);
     }

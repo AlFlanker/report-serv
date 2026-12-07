@@ -20,7 +20,18 @@ nz-alert {display:block;margin:12px 0}
 .diff span {display:inline-block;min-width:54px}
 .trial {background:var(--blue-bg);padding:12px;border-radius:4px}
 .link {background:none;border:0;color:var(--primary);cursor:pointer;padding:0;text-decoration:underline}
-.publish label {max-width:310px;margin:0 0 14px}
+.publish label {margin-bottom:6px}
+.publish select {width:min(100%,560px)}
+select {height:38px;max-width:100%;padding:0 10px;font:inherit;color:inherit;background:white;border:1px solid var(--border);border-radius:4px}
+dialog {width:min(560px,calc(100vw - 32px));max-height:90vh;padding:24px;color:inherit;border:0;border-radius:8px;box-shadow:0 12px 44px #151c2933}
+dialog h2 {font-size:19px}
+dialog p {margin:12px 0 24px}
+dialog::backdrop {background:#10182866}
+.save-bar {position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;background:white;border-bottom:1px solid var(--border)}
+.save-bar span {font-size:13px}
+.save-bar>div,.leave-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.leave-actions {justify-content:flex-end}
+.leave-actions button + button {margin-inline-start:0}
 .actions button {height:auto;min-height:40px;white-space:normal}
 details {margin-top:18px}
 summary {cursor:pointer;font-size:13px;font-weight:500;color:var(--primary)}

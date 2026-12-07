@@ -212,20 +212,39 @@ class ApiIntegrationTest {
                 draft = definition(reportId, 2);
                 var trialRequest = jobRequest(draft, filter, true);
                 long trial = response(post("/api/jobs", trialRequest), 201).path("id").asLong();
+                String trialsRoute = routes + "/2/trials?revision=" + draft.path("revision").asInt();
+                assertEquals(0, response(get(trialsRoute), 200).path("items").size(), "Queued trial is ineligible");
                 finishJob(trial);
                 assertOperationsWorkbook(trial, "Контроль операций v2", "1001.25");
+                var jobs = context.getBean(ReportRepository.class).jdbc();
+                jobs.update("UPDATE jobs SET owner_id='another_tester' WHERE id=?", trial);
+                var choices = response(get(trialsRoute), 200).path("items");
+                assertEquals(1, choices.size());
+                var summary = choices.get(0);
+                assertEquals(trial, summary.path("id").asLong());
+                assertEquals("another_tester", summary.path("ownerId").asText());
+                assertEquals(1, summary.path("rowCount").asLong());
+                assertFalse(summary.path("completedAt").asText().isBlank());
+                assertEquals(4, summary.size(), "Publishers see trial summaries without another tester's data");
+                response(get("/api/jobs/" + trial + "/download"), 404);
+                assertEquals("STALE_FORM", response(get(routes + "/2/trials?revision=0"), 409).path("error").path("code").asText());
+                jobs.update("UPDATE report_access SET role='tester' WHERE actor_id='demo'");
+                try {
+                    assertEquals("ACCESS_DENIED", response(get(trialsRoute), 403).path("error").path("code").asText());
+                } finally {
+                    jobs.update("UPDATE report_access SET role='publisher' WHERE actor_id='demo'");
+                }
 
                 // A calculation change with the same signature invalidates the successful trial.
                 changeFormula(author, key, 2);
                 Map<String,Object> publication = Map.of("revision", draft.path("revision").asInt(), "jobId", trial);
                 assertEquals("TRIAL_REQUIRED", response(post(routes + "/2/publish", publication), 409)
                     .path("error").path("code").asText());
-                var jobs = context.getBean(ReportRepository.class).jdbc();
-                jobs.update("UPDATE jobs SET owner_id='another_tester' WHERE id=?", trial);
-                response(get("/api/jobs/" + trial + "/download"), 404);
+                assertEquals(0, response(get(trialsRoute), 200).path("items").size(), "Outdated calculation cannot be selected");
                 trial = response(post("/api/jobs", trialRequest), 201).path("id").asLong();
                 finishJob(trial);
                 assertOperationsWorkbook(trial, "Контроль операций v2", "1002.25");
+                assertEquals(trial, response(get(trialsRoute), 200).path("items").get(0).path("id").asLong());
 
                 var requestV1 = jobRequest(published, filter, false);
                 long queued = response(post("/api/jobs", requestV1), 201).path("id").asLong();
@@ -233,6 +252,7 @@ class ApiIntegrationTest {
                 publication = Map.of("revision", draft.path("revision").asInt(), "jobId", trial);
                 response(post(routes + "/2/publish", publication), 200);
                 response(post(routes + "/2/publish", publication), 200);
+                assertEquals("STALE_FORM", response(get(trialsRoute), 409).path("error").path("code").asText());
                 var stale = response(post("/api/jobs", requestV1), 409);
                 assertEquals("STALE_FORM", stale.path("error").path("code").asText());
                 finishJob(queued);

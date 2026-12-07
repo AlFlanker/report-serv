@@ -42,6 +42,7 @@ VALUES ('summary', 1, 'published', 1, 'operations_v1', $json${
     { "key": "to_date", "label": "Дата окончания", "type": "date", "required": true, "default": "2026-11-01" },
     {
       "key": "department",
+      "nullLabel": "Все подразделения",
       "label": "Подразделение",
       "type": "select",
       "required": false,
@@ -59,6 +60,7 @@ VALUES ('summary', 1, 'published', 1, 'operations_v1', $json${
     },
     {
       "key": "operation_state",
+      "nullLabel": "Все состояния операций",
       "label": "Состояние операции",
       "type": "select",
       "required": false,
@@ -74,7 +76,7 @@ VALUES ('summary', 1, 'published', 1, 'operations_v1', $json${
         }
       ]
     },
-    { "key": "min_amount", "label": "Минимальная сумма, ₽", "type": "decimal", "required": false, "default": "0.00" }
+    { "key": "min_amount", "nullLabel": "Без минимальной суммы", "label": "Минимальная сумма, ₽", "type": "decimal", "required": false, "default": "0.00" }
   ],
   "columns": [
     { "key": "op_date", "label": "Дата" },

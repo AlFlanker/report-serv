@@ -3,7 +3,7 @@ export type JobStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type ReportStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'stopped' | 'skipped';
 export interface ReportStep {
   name: string; label: string; status: ReportStepStatus;
-  startedAt?: string; completedAt?: string; readCount?: number; writeCount?: number;
+  startedAt?: string; completedAt?: string; readCount?: number; writeCount?: number; outputRows?: number;
   attempt?: number; error?: string;
 }
 export interface ReportDefinition { id: string; name: string; description: string; nightOnly: boolean; parameterType: 'period' | 'date' | 'dynamic'; requiresAccount?: boolean;

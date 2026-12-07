@@ -90,6 +90,11 @@ class BatchIntegrationTest {
             assertNotEquals(failed.lastExecutionId(), completed.lastExecutionId());
             assertEquals(2, fixture.count("SELECT count(*) FROM batch_job_execution WHERE job_instance_id=?", failed.batchInstanceId()));
             assertEquals(sourceKey, fixture.firstArtifact(created.id()).get("object_key"));
+            var steps = fixture.engine().steps(created.id());
+            long rows = ((Number) completed.result().get("rowCount")).longValue();
+            assertEquals(rows, steps.get(0).get("outputRows"));
+            assertEquals(rows, steps.get(1).get("outputRows"));
+            assertFalse(steps.get(2).containsKey("outputRows"));
             verify(pipeline, times(1)).extract(eq("turnovers"), anyMap(), anyString());
             verify(pipeline, times(2)).render(anyString(), anyMap(), eq(sourceKey), anyString());
             assertEquals(1, fixture.successNotifications(created.id()));

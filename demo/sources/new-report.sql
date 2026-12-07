@@ -18,7 +18,7 @@ VALUES ('stock_totals', 1, 'draft', 1, 'stock_totals_v1', jsonb_build_object(
     'name', 'Итого по складам',
     'description', 'Количество позиций и суммарный остаток на складе.',
     'fields', reporting.sync_fields('reporting.stock_totals_v1(text)'::regprocedure,
-        '[{"key":"warehouse","type":"select","label":"Склад","default":"N","options":[
+        '[{"key":"warehouse","type":"select","label":"Склад","nullLabel":"Все склады","default":"N","options":[
             {"value":"N","label":"Северный склад"},{"value":"S","label":"Южный склад"}
         ]}]'::jsonb),
     'columns', '[

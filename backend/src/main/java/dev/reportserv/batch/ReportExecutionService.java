@@ -347,6 +347,10 @@ public class ReportExecutionService implements ApplicationRunner {
                     case FAILED, ABANDONED, UNKNOWN -> "failed";
                 });
                 item.put("attempt", attempt); item.put("readCount", step.getReadCount()); item.put("writeCount", step.getWriteCount());
+                item.remove("outputRows");
+                if (step.getStatus() == BatchStatus.COMPLETED && step.getExecutionContext().containsKey("rowCount")) {
+                    item.put("outputRows", step.getExecutionContext().getLong("rowCount"));
+                }
                 if (step.getStartTime() != null) item.put("startedAt", step.getStartTime().toInstant(ZoneOffset.UTC).toString());
                 if (step.getEndTime() != null) item.put("completedAt", step.getEndTime().toInstant(ZoneOffset.UTC).toString());
                 if (step.getStatus() == BatchStatus.FAILED) item.put("error", "Не удалось выполнить шаг. Подробности доступны по номеру задания.");

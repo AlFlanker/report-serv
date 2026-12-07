@@ -1,7 +1,7 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { afterNextRender, Component, DestroyRef, Injector, computed, inject, signal, viewChild } from '@angular/core';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
-import { Subscription } from 'rxjs';
+import { EMPTY, Subscription, switchMap } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzButtonModule } from 'ng-zorro-antd/button';
@@ -18,23 +18,28 @@ import { NzTableModule } from 'ng-zorro-antd/table';
 import { Catalog, JobList, JobStatus, ReportDefinition, ReportJob, ReportNotification, ReportParameters, ReportStepStatus, TimeWindow } from './models';
 import { CatalogFieldsComponent } from './catalog-fields.component';
 import { ReportLibraryComponent } from './report-library.component';
-import { fieldDefaults, validateFields, FieldValues } from './source-report';
+import { FieldFeedbackDirective } from './field-feedback.directive';
+import { fieldDefaults, validateFieldErrors, FieldValues } from './source-report';
 import { StatusBadgeComponent } from './status-badge.component';
 
 @Component({
   selector: 'app-root',
   imports: [FormsModule, NzAlertModule, NzButtonModule, NzDatePickerModule, NzDrawerModule, NzIconModule,
-    NzInputModule, NzModalModule, NzPaginationModule, NzSelectModule, NzSpinModule, NzTableModule, StatusBadgeComponent, CatalogFieldsComponent, ReportLibraryComponent],
+    NzInputModule, NzModalModule, NzPaginationModule, NzSelectModule, NzSpinModule, NzTableModule, StatusBadgeComponent, CatalogFieldsComponent, ReportLibraryComponent, FieldFeedbackDirective],
   templateUrl: './app.component.html', styleUrl: './app.component.css',
 })
 export class AppComponent {
   private readonly http = inject(HttpClient);
   private readonly notices = inject(NzNotificationService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private listRequest?: Subscription;
   private detailRequest?: Subscription;
   private searchTimer?: ReturnType<typeof setTimeout>;
-  private readonly pendingNotifications = new Set<number>();
+  private notificationRequest?: Subscription;
+  private awaitingRead = new Set<number>();
+  private notificationBacklog = true;
+  readonly notificationDigest = signal<ReportNotification[]>([]);
   private serverOffset = 0;
   readonly catalog = signal<Catalog | null>(null);
   readonly jobs = signal<ReportJob[]>([]);
@@ -50,6 +55,7 @@ export class AppComponent {
   readonly restartingId = signal<number | null>(null);
   readonly selectedJob = signal<ReportJob | null>(null);
   readonly libraryOpen = signal(false);
+  private readonly libraryEditor = viewChild(ReportLibraryComponent);
   readonly dynamicValues = signal<FieldValues>({});
   readonly staleForm = signal(false);
   readonly modalOpen = signal(false);
@@ -59,12 +65,17 @@ export class AppComponent {
   readonly saving = signal(false);
   readonly submitError = signal('');
   readonly showValidation = signal(false);
+  readonly serverFieldErrors = signal<Record<string, string>>({});
   readonly highlightedId = signal<number | null>(null);
   readonly downloadingId = signal<number | null>(null);
   readonly supportCopied = signal(false);
-  readonly filteredReports = computed(() => {
+  readonly reportGroups = computed(() => {
     const search = this.reportSearch().trim().toLocaleLowerCase('ru');
-    return (this.catalog()?.reports ?? []).filter(report => report.name.toLocaleLowerCase('ru').includes(search));
+    const reports = (this.catalog()?.reports ?? []).filter(report => report.name.toLocaleLowerCase('ru').includes(search));
+    return [
+      { title: 'Отчёты из баз данных', reports: reports.filter(report => report.source) },
+      { title: 'Демонстрационные отчёты', reports: reports.filter(report => !report.source) },
+    ].filter(group => group.reports.length > 0);
   });
   search = '';
   status: JobStatus | '' = '';
@@ -145,7 +156,18 @@ export class AppComponent {
   pageSizeChanged(size: number): void { this.pageSize = size; this.filtersChanged(); }
   toggleSort(): void { this.sort = this.sort === 'desc' ? 'asc' : 'desc'; this.filtersChanged(); }
   clearFilters(): void { this.search = ''; this.status = ''; this.createdWindow = 'all'; this.createdRange = []; this.filtersChanged(); }
+  toggleLibrary(): void {
+    this.beforeLeavingDraft(() => this.libraryOpen.update(open => !open));
+  }
+  private beforeLeavingDraft(next: () => void): void {
+    const editor = this.libraryEditor();
+    if (editor) editor.beforeLeave(next);
+    else next();
+  }
   openCreate(): void {
+    this.beforeLeavingDraft(() => this.startWizard());
+  }
+  private startWizard(): void {
     this.http.get<Catalog>('/api/catalog').pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: catalog => { this.catalog.set(catalog); this.serverOffset = new Date(catalog.serverTime).getTime() - Date.now(); },
       error: () => { /* Existing catalogue remains usable; server validates scheduling. */ },
@@ -153,18 +175,41 @@ export class AppComponent {
     this.staleForm.set(false); this.selectedReport.set(null); this.reportSearch.set(''); this.step.set(1);
     this.submitError.set(''); this.showValidation.set(false); this.modalOpen.set(true);
   }
-  selectReport(report: ReportDefinition): void { this.selectedReport.set(report); }
-  nextStep(): void {
-    if (!this.selectedReport()) return;
-    this.dynamicValues.set(fieldDefaults(this.selectedReport()?.fields ?? []));
+  nameWizard(): void {
+    // NG-ZORRO renders the dialog under the overlay container outside this template.
+    const title = document.getElementById('wizard-title');
+    const dialog = title?.closest('[role="dialog"]');
+    if (!dialog || !title) return;
+    dialog.setAttribute('aria-labelledby', title.id);
+    dialog.querySelector('.ant-modal-close')?.setAttribute('aria-label', 'Закрыть');
+  }
+  private focusAfterRender(id: string): void {
+    afterNextRender(() => document.getElementById(id)?.focus(), { injector: this.injector });
+  }
+  selectReport(report: ReportDefinition): void {
+    const previous = this.selectedReport();
+    if (previous?.id === report.id && previous.version === report.version && previous.revision === report.revision) return;
+    this.selectedReport.set(report);
+    this.dynamicValues.set(fieldDefaults(report.fields ?? []));
     const yesterday = new Date(`${this.moscowDate()}T12:00:00`);
     yesterday.setDate(yesterday.getDate() - 1);
-    this.endDate = yesterday; this.startDate = new Date(yesterday.getFullYear(), yesterday.getMonth(), 1, 12);
+    this.endDate = yesterday;
+    this.startDate = new Date(yesterday.getFullYear(), yesterday.getMonth(), 1, 12);
+    this.asOfDate = new Date(yesterday);
+    this.department = this.catalog()?.departments[0]?.id ?? '6000';
+    this.account = '';
     this.rawDates = {}; this.dateInputErrors = {};
-    this.asOfDate = new Date(yesterday); this.department = this.catalog()?.departments[0]?.id ?? '6000'; this.account = '';
-    this.showValidation.set(false); this.submitError.set(''); this.step.set(2);
   }
-  backToReports(): void { this.step.set(1); this.submitError.set(''); }
+  nextStep(): void {
+    if (!this.selectedReport()) return;
+    this.showValidation.set(false); this.serverFieldErrors.set({}); this.submitError.set('');
+    this.step.set(2);
+    this.focusAfterRender('wizard-parameters-heading');
+  }
+  backToReports(): void {
+    this.step.set(1); this.submitError.set('');
+    this.focusAfterRender('wizard-choice-' + this.selectedReport()?.id);
+  }
   closeCreate(): void { if (!this.saving()) this.modalOpen.set(false); }
   // NG-ZORRO opens its calendar on the first input event without committing pasted
   // text. Keep the user's raw date until blur so typing/paste and calendar selection
@@ -190,30 +235,44 @@ export class AppComponent {
   }
   dateChanged(field: 'startDate' | 'endDate' | 'asOfDate', value: Date | null): void {
     this[field] = value;
+    this.serverFieldErrors.set({});
     if (value) this.dateInputErrors[field] = '';
   }
-  validationError(): string {
+  private validationErrors(): Record<string, string> {
     const report = this.selectedReport();
-    if (!report) return 'Выберите отчёт.';
-    if (report.parameterType === 'dynamic') return validateFields(report.fields ?? [], this.dynamicValues(), report.rules);
-    if (!this.department) return 'Выберите подразделение.';
-    if (report.parameterType === 'date') {
-      if (this.dateInputErrors.asOfDate) return this.dateInputErrors.asOfDate;
-      if (!this.asOfDate || Number.isNaN(this.asOfDate.getTime())) return 'Укажите дату отчёта.';
-    } else {
-      if (this.dateInputErrors.startDate || this.dateInputErrors.endDate) return this.dateInputErrors.startDate || this.dateInputErrors.endDate || '';
-      if (!this.startDate || !this.endDate || Number.isNaN(this.startDate.getTime()) || Number.isNaN(this.endDate.getTime())) return 'Укажите дату начала и дату окончания.';
-      const start = Date.parse(this.dateValue(this.startDate));
-      const end = Date.parse(this.dateValue(this.endDate));
-      if (start > end) return 'Дата окончания не может быть раньше даты начала.';
-      if ((end - start) / 86400000 + 1 > (this.catalog()?.config.maxPeriodDays ?? 31)) return `Период должен быть не более ${this.catalog()?.config.maxPeriodDays ?? 31} календарного дня включительно.`;
+    if (!report) return {};
+    if (report.parameterType === 'dynamic') return validateFieldErrors(report.fields ?? [], this.dynamicValues(), report.rules);
+
+    const errors: Record<string, string> = {};
+    const dates = report.parameterType === 'date' ? ['asOfDate'] as const : ['startDate', 'endDate'] as const;
+    for (const field of dates) {
+      const value = this[field];
+      if (this.dateInputErrors[field]) errors[field] = this.dateInputErrors[field]!;
+      else if (!value || Number.isNaN(value.getTime())) errors[field] = 'Укажите дату.';
     }
-    if (report.requiresAccount && !/^\d{11}$/.test(this.account.trim())) return 'Укажите лицевой счёт: 11 цифр.';
-    return '';
+    if (report.parameterType === 'period' && !errors['startDate'] && !errors['endDate']) {
+      const days = (Date.parse(this.dateValue(this.endDate!)) - Date.parse(this.dateValue(this.startDate!))) / 86400000 + 1;
+      const max = this.catalog()?.config.maxPeriodDays ?? 31;
+      if (days < 1) errors['endDate'] = 'Дата окончания не может быть раньше даты начала.';
+      else if (days > max) errors['endDate'] = `Период должен быть не более ${max} календарного дня включительно.`;
+    }
+    if (!this.department) errors['department'] = 'Выберите подразделение.';
+    if (report.requiresAccount && !/^\d{11}$/.test(this.account.trim())) errors['account'] = 'Укажите лицевой счёт из 11 цифр.';
+    return errors;
+  }
+  visibleErrors(): Record<string, string> {
+    return this.showValidation() ? { ...this.serverFieldErrors(), ...this.validationErrors() } : {};
+  }
+  private focusField(key: string): void {
+    const legacyIds: Record<string, string> = { startDate: 'start-date-input', endDate: 'end-date-input', asOfDate: 'as-of-date-input',
+      department: 'department-input', account: 'account-input' };
+    this.focusAfterRender(this.selectedReport()?.parameterType === 'dynamic' ? 'parameter-' + key : legacyIds[key]);
   }
   submit(): void {
+    if (!this.modalOpen() || this.step() !== 2 || this.saving()) return;
     this.showValidation.set(true);
-    if (this.validationError() || this.saving()) return;
+    const firstInvalid = Object.keys(this.validationErrors())[0];
+    if (firstInvalid) { this.focusField(firstInvalid); return; }
     const report = this.selectedReport()!;
     let parameters: FieldValues | ReportParameters;
     if (report.parameterType === 'dynamic') parameters = this.dynamicValues();
@@ -231,13 +290,31 @@ export class AppComponent {
         this.search = ''; this.status = ''; this.createdWindow = '7'; this.sort = 'desc'; this.page = 1; this.loadJobs();
         this.notices.success(`Задание №${job.id} добавлено в очередь`, 'О готовности сообщим в ЛК.', { nzDuration: 6000 });
       },
-      error: error => { this.saving.set(false); this.staleForm.set(error.status === 409); this.submitError.set(this.errorMessage(error, 'Не удалось создать задание. Попробуйте ещё раз.')); },
+      error: error => {
+        this.saving.set(false); this.staleForm.set(error.status === 409);
+        afterNextRender(() => this.nameWizard(), { injector: this.injector });
+        const fields: Record<string, string> = error.error?.error?.fields ?? {};
+        this.serverFieldErrors.set(fields);
+        const firstInvalid = Object.keys(fields)[0];
+        if (firstInvalid) this.focusField(firstInvalid);
+        else this.submitError.set(this.errorMessage(error, 'Не удалось создать задание. Попробуйте ещё раз.'));
+      },
     });
   }
-  openDetails(job: ReportJob): void {
+  openDetails(job: ReportJob, alreadyLoaded = false): void {
     this.detailRequest?.unsubscribe(); this.selectedJob.set(job);
-    this.detailError.set(''); this.detailLoaded.set(false); this.restartError.set('');
-    this.supportCopied.set(false); this.refreshDetail();
+    this.detailError.set(''); this.detailLoaded.set(alreadyLoaded); this.restartError.set('');
+    this.supportCopied.set(false);
+    if (!alreadyLoaded) this.refreshDetail();
+  }
+  openNotification(id: number): void {
+    const listed = this.jobs().find(job => job.id === id);
+    if (listed) { this.openDetails(listed); return; }
+    this.detailRequest?.unsubscribe();
+    this.detailRequest = this.http.get<ReportJob>(`/api/jobs/${id}`).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: job => this.openDetails(job, true),
+      error: error => this.notices.error(`Задание №${id}`, this.errorMessage(error, 'Не удалось открыть задание.')),
+    });
   }
   closeDetails(): void { this.detailRequest?.unsubscribe(); this.selectedJob.set(null); this.restartError.set(''); }
   refreshDetail(): void {
@@ -293,14 +370,24 @@ export class AppComponent {
     catch { this.notices.info('Сведения для поддержки', text, { nzDuration: 0 }); }
   }
   private loadNotifications(): void {
-    this.http.get<{ items: ReportNotification[]; unreadCount: number }>('/api/notifications').pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: data => {
-        const unread = data.items.filter(item => !item.read && !this.pendingNotifications.has(item.id));
-        if (!unread.length) return;
-        unread.forEach(item => { this.pendingNotifications.add(item.id); this.notices.info(item.title, `Задание №${item.jobId}. Откройте подробности в списке заданий.`, { nzDuration: 6000 }); });
-        this.http.post('/api/notifications/read', { ids: unread.map(item => item.id) }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({ error: () => { /* No repeated toast in this tab if acknowledgement fails. */ } });
-      }, error: () => { /* Job polling still reports readiness. */ },
-    });
+    if (this.notificationRequest && !this.notificationRequest.closed) return;
+    this.notificationRequest = this.http.get<{ items: ReportNotification[]; unreadCount: number }>('/api/notifications').pipe(
+      switchMap(data => {
+        const unread = data.items.filter(item => !item.read);
+        const fresh = unread.filter(item => !this.awaitingRead.has(item.id));
+        if (fresh.length === 1 && !this.notificationBacklog) {
+          const item = fresh[0]!;
+          this.notices.info(item.title, `Задание №${item.jobId}. Откройте подробности в списке заданий.`, { nzDuration: 6000 });
+        } else if (fresh.length) {
+          this.notificationDigest.update(items => [...items, ...fresh].sort((a, b) => b.id - a.id));
+        }
+        this.notificationBacklog = data.unreadCount > unread.length;
+        const ids = unread.map(item => item.id);
+        this.awaitingRead = new Set(ids);
+        return ids.length ? this.http.post('/api/notifications/read', { ids }) : EMPTY;
+      }),
+      takeUntilDestroyed(this.destroyRef)
+    ).subscribe({ error: () => { /* The next poll retries delivery and read acknowledgements. */ } });
   }
   errorMessage(error: unknown, fallback: string): string { return error instanceof HttpErrorResponse && typeof error.error?.error?.message === 'string' ? error.error.error.message : fallback; }
   dateValue(date: Date): string { return `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
@@ -315,7 +402,10 @@ export class AppComponent {
     return Object.entries(job.parameters).map(([key, value]) => {
       const field = fields.find(item => item.key === key);
       const label = field?.label ?? key;
-      if (value === null) return { label, value: 'NULL' };
+      if (value === null) {
+        const description = typeof field?.nullLabel === 'string' ? field.nullLabel.trim() : '';
+        return { label, value: description || 'Без значения' };
+      }
       const option = field?.options?.find(item => item.value === value);
       const formatted = value === true ? 'Да' : value === false ? 'Нет' : String(value);
       return { label, value: option?.label ?? formatted };

@@ -36,9 +36,9 @@ button, input, select, textarea { font-family: inherit; }
 .status-badge.ant-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; line-height: 20px; border: 0; border-radius: 4px; padding: 4px 9px; margin: 0; white-space: nowrap; }
 .status-badge nz-icon { font-size: 16px; }
 .status-queued.ant-tag { background: var(--yellow-bg); color: #946000; }
-.status-running.ant-tag { background: var(--blue-bg); color: var(--primary); }
-.status-completed.ant-tag { background: #e8f5ec; color: #27824a; }
-.status-failed.ant-tag { background: var(--red-bg); color: #d33333; }
+.status-running.ant-tag { background: var(--blue-bg); color: #1166ae; }
+.status-completed.ant-tag { background: #e8f5ec; color: #216f40; }
+.status-failed.ant-tag { background: var(--red-bg); color: #b32c35; }
 .ant-pagination-item, .ant-pagination-prev, .ant-pagination-next { min-width: 40px; height: 36px; line-height: 34px; border-color: var(--border); border-radius: 4px; }
 .ant-pagination-item-active { background: var(--primary); border-color: var(--primary); }
 .ant-pagination-item-active a, .ant-pagination-item-active:hover a { color: white; }
@@ -53,7 +53,7 @@ button, input, select, textarea { font-family: inherit; }
 .report-modal .ant-modal-body { padding: 24px 32px 28px; min-height: 630px; max-height: calc(100dvh - 260px); overflow-y: auto; }
 .report-modal .ant-modal-footer { padding: 20px 32px 24px; border-color: var(--border); }
 .report-drawer { top: 52px; }
-.report-drawer .ant-drawer-content-wrapper { max-width: 100vw; box-shadow: none; }
+.ant-drawer-content-wrapper.report-drawer { max-width: 100vw; box-shadow: none; }
 .report-drawer .ant-drawer-header { padding: 26px 28px; border-bottom: 0; }
 .report-drawer .ant-drawer-header-title { flex-direction: row-reverse; justify-content: space-between; }
 .report-drawer .ant-drawer-title { color: var(--text); font-size: 23px; font-weight: 600; }
@@ -65,14 +65,56 @@ button, input, select, textarea { font-family: inherit; }
 .ant-notification-notice-description { font-size: 12px; color: var(--secondary); }
 @media (max-height: 850px) { .report-modal { top: 24px; } .report-modal .ant-modal-body { min-height: 0; max-height: calc(100dvh - 210px); } }
 @media (max-width: 600px) {
-  .report-modal { top: 16px; max-width: calc(100vw - 24px); margin: 0 auto; }
+  .report-modal { top: 12px; max-width: calc(100vw - 24px); margin: 0 auto; padding-bottom: 0; }
+  .report-modal .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 24px - env(safe-area-inset-bottom)); }
+  .report-modal .ant-modal-header, .report-modal .ant-modal-footer { flex: none; }
   .report-modal .ant-modal-header { padding: 20px; }
   .report-modal .ant-modal-title { font-size: 21px; }
   .report-modal .ant-modal-close { right: 8px; top: 6px; }
-  .report-modal .ant-modal-body { min-height: 0; max-height: calc(100dvh - 200px); padding: 18px 20px 24px; }
+  .report-modal .ant-modal-body { min-height: 0; max-height: none; overflow-y: auto; padding: 18px 20px 24px; }
   .report-modal .ant-modal-footer { padding: 16px 20px; }
   .report-drawer { top: 0; }
   .report-drawer .ant-drawer-body { padding: 4px 20px 0; }
   .report-drawer .ant-drawer-header { padding: 24px 20px; }
   .ant-notification { max-width: calc(100vw - 24px); margin-right: 12px; }
+}
+
+.mobile-sort-label { display: none; }
+@media (max-width: 760px) {
+  .jobs-table { --jobs-table-width: 100%; }
+  .jobs-table .ant-table-content table, .jobs-table thead, .jobs-table tbody { display: block; }
+  .jobs-table colgroup, .jobs-table th:not(.jobs-sort), .jobs-table .desktop-sort-label { display: none; }
+  .jobs-table .mobile-sort-label { display: inline; }
+  .jobs-table .ant-table-thead > tr { display: flex; justify-content: flex-end; }
+  .jobs-table .ant-table-thead > tr > th.jobs-sort { width: auto; height: auto; background: transparent; padding: 0; }
+  .jobs-table .sort-button { min-height: 44px; padding: 0 4px; }
+  .jobs-table .ant-table-tbody > tr[data-testid] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "identity identity" "status created" "result actions";
+    gap: 10px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .jobs-table .ant-table-tbody > tr.new-job { border-left: 4px solid var(--primary); padding-left: 9px; }
+  .jobs-table .ant-table-tbody > tr[data-testid] > td {
+    display: block; background: transparent; border: 0; box-shadow: none;
+    height: auto; min-width: 0; padding: 0;
+  }
+  .jobs-table .ant-table-tbody > tr[data-testid] > td.job-parameters { display: none; }
+  .jobs-table .ant-table-tbody > tr[data-testid] > td.job-identity {
+    grid-area: identity; display: flex; gap: 8px; align-items: center; justify-content: space-between;
+  }
+  .jobs-table .report-link { min-height: 44px; overflow-wrap: anywhere; font-weight: 600; }
+  .jobs-table .job-id { margin: 0; font-size: 12px; white-space: nowrap; }
+  .jobs-table .job-status { grid-area: status; align-self: center; }
+  .jobs-table .job-created { grid-area: created; text-align: right; align-self: center; }
+  .jobs-table .job-created .cell-subline { margin: 0; }
+  .jobs-table .job-result { grid-area: result; align-self: center; }
+  .jobs-table .job-actions { grid-area: actions; }
+  .jobs-table .download-button, .jobs-table .details-link { min-height: 44px; }
+  .jobs-table .result-caption { overflow-wrap: anywhere; }
+  .jobs-table .details-link { gap: 2px; }
 }

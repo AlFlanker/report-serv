@@ -135,17 +135,43 @@ test('отсутствие результатов поиска не подмен
   await expect(page.getByTestId('job-row-1046')).toBeVisible();
 });
 
-test('узкий экран сохраняет доступ к форме и не расширяет страницу', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await expect(page.getByTestId('new-report')).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByTestId('new-report').click();
-  await page.getByTestId('report-choice-balances').click();
-  await page.getByTestId('next-step').click();
-  await expect(page.getByTestId('as-of-date')).toBeVisible();
-  await expect(page.getByTestId('start-report')).toBeVisible();
-});
+for (const width of [320, 390]) {
+  test(`на телефоне шириной ${width} px карточка, скачивание и кнопки мастера доступны без горизонтальной прокрутки`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/');
+    const row = page.getByTestId('job-row-1046');
+    await expect(row).toContainText('Завершено');
+
+    async function withinViewport(locator) {
+      await expect(locator).toBeVisible();
+      await expect(async () => {
+        const box = await locator.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box.x).toBeGreaterThanOrEqual(-1);
+        expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
+      }).toPass({ timeout: 5000 });
+    }
+    await withinViewport(page.getByTestId('job-download-1046'));
+    await withinViewport(page.getByTestId('job-details-1046'));
+    await page.getByTestId('job-details-1046').click();
+    await withinViewport(page.getByTestId('details-drawer'));
+    const close = page.getByRole('button', { name: 'Закрыть карточку задания' });
+    await withinViewport(close);
+    await close.click();
+    await expect(page.getByTestId('details-drawer')).toBeHidden();
+
+    await page.getByTestId('new-report').click();
+    await page.getByTestId('report-choice-balances').click();
+    await page.getByTestId('next-step').click();
+    await expect(page.getByTestId('as-of-date')).toBeVisible();
+    for (const button of [page.getByRole('button', {name:'Назад',exact:true}),
+      page.getByRole('button', {name:'Отмена',exact:true}), page.getByTestId('start-report')]) {
+      await withinViewport(button);
+      expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
 
 test('ошибка повторного запуска сохраняет шаги, успешный запуск возвращает задание в очередь', async ({ page, request }) => {
   const response = await request.get('/api/jobs/1046');
@@ -157,7 +183,7 @@ test('ошибка повторного запуска сохраняет шаг
     status: 'failed', stage: 'Ошибка формирования Excel', canRestart: true,
     error: { code: 'REPORT_STEP_FAILED', message: 'Не удалось сформировать Excel.', at: new Date().toISOString() },
     steps: [
-      { name: 'extract', label: 'Получение данных', status: 'completed', attempt: 1, writeCount: 5 },
+      { name: 'extract', label: 'Получение данных', status: 'completed', attempt: 1, readCount: 1, writeCount: 1, outputRows: 0 },
       { name: 'render', label: 'Формирование Excel', status: 'failed', attempt: 1, error: 'Ошибка записи документа.' },
       { name: 'publish', label: 'Публикация результата', status: 'pending' },
     ],
@@ -178,6 +204,8 @@ test('ошибка повторного запуска сохраняет шаг
   await page.goto('/');
   await page.getByTestId('job-details-1046').click();
   await expect(page.getByTestId('job-step-extract')).toHaveAttribute('data-status', 'completed');
+  await expect(page.getByTestId('job-step-extract')).toContainText('Строк в результате шага: 0');
+  await expect(page.getByTestId('job-step-publish')).not.toContainText('Строк в результате шага');
   await expect(page.getByTestId('job-step-render')).toContainText('Ошибка записи документа.');
   await page.getByTestId('restart-job').click();
   await expect(page.getByTestId('restart-error')).toContainText('Повторный запуск временно недоступен.');
@@ -187,4 +215,19 @@ test('ошибка повторного запуска сохраняет шаг
   await expect(page.getByTestId('details-drawer')).toContainText('В очереди');
   await expect(page.getByTestId('job-step-extract')).toHaveAttribute('data-status', 'completed');
   expect(attempts).toBe(2);
+});
+
+test('сводка непрочитанных уведомлений открывает соответствующую карточку', async ({ page }) => {
+  const items = [
+    { id: 41, jobId: 1046, title: 'Готово задание №1046', read: false },
+    { id: 42, jobId: 1045, title: 'Ошибка задания №1045', read: false },
+  ];
+  await page.route('**/api/notifications', route => route.fulfill({ json: { items, unreadCount: items.length } }));
+  await page.route('**/api/notifications/read', route => route.fulfill({ json: {} }));
+  await page.goto('/');
+  const notifications = page.locator('details').filter({ has: page.getByText('Посмотреть задания', { exact: true }) });
+  await notifications.locator('summary').click();
+  await notifications.getByRole('button', { name: /1045/ }).click();
+  await expect(page.getByTestId('details-drawer')).toContainText('REPORT_FORMAT_MISMATCH');
+  await expect(page.locator('.ant-notification-notice')).toHaveCount(0);
 });

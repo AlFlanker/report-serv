@@ -5,7 +5,7 @@
 <main class="page">
   <div class="page-heading">
     <div><h1>Формирование отчетов</h1><p>Запускайте отчеты и скачивайте результаты в Excel.</p></div>
-    <div class="heading-actions"><button nz-button (click)="libraryOpen.set(!libraryOpen())">{{ libraryOpen() ? 'Мои задания' : 'Управление каталогом' }}</button><button nz-button nzType="primary" class="new-report" data-testid="new-report" [disabled]="!catalog()" (click)="openCreate()">Новый отчет</button></div>
+    <div class="heading-actions"><button nz-button (click)="toggleLibrary()">{{ libraryOpen() ? 'Мои задания' : 'Управление каталогом' }}</button><button nz-button nzType="primary" class="new-report" data-testid="new-report" [disabled]="!catalog()" (click)="openCreate()">Новый отчет</button></div>
   </div>
   @if (libraryOpen()) {
     <app-report-library (catalogChanged)="loadCatalog()" (viewJob)="openDetails($event)" (downloadJob)="download($event)" />
@@ -18,6 +18,18 @@
   </div>
   @if (loadError()) {
     <div class="load-error" role="alert"><nz-alert nzType="error" [nzMessage]="loadError()" nzShowIcon /><button nz-button (click)="catalog() ? refresh() : loadCatalog()">Повторить</button></div>
+  }
+  @if (notificationDigest().length) {
+    <section class="notification-digest" aria-label="Уведомления о заданиях">
+      <div class="digest-heading"><strong role="status">Новых уведомлений: {{ notificationDigest().length }}</strong>
+        <button type="button" (click)="notificationDigest.set([])" aria-label="Скрыть сводку уведомлений">Скрыть</button>
+      </div>
+      <details><summary>Посмотреть задания</summary><ul>
+        @for (notice of notificationDigest(); track notice.id) {
+          <li><button type="button" (click)="openNotification(notice.jobId)">{{ notice.title }}</button></li>
+        }
+      </ul></details>
+    </section>
   }
   @if (loading()) {
     <div class="initial-loading"><nz-spin nzSimple nzSize="large" /><p>Загружаем задания…</p></div>
@@ -45,29 +57,29 @@
       </nz-select>
       @if (createdWindow === 'custom') { <nz-range-picker aria-label="Период создания" nzFormat="dd.MM.yyyy" [(ngModel)]="createdRange" (ngModelChange)="filtersChanged()" /> }
     </div>
-    <nz-table data-testid="jobs-table" class="jobs-table" [nzData]="jobs()" [nzFrontPagination]="false" [nzShowPagination]="false" [nzLoading]="refreshing()" [nzNoResult]="noMatches" [nzScroll]="{ x: '1120px' }">
+    <nz-table data-testid="jobs-table" class="jobs-table" [nzData]="jobs()" [nzFrontPagination]="false" [nzShowPagination]="false" [nzLoading]="refreshing()" [nzNoResult]="noMatches" [nzScroll]="{ x: 'var(--jobs-table-width, 1120px)' }">
       <thead><tr>
         <th nzWidth="23%">Отчет</th><th nzWidth="20%">Параметры</th>
-        <th nzWidth="12%" [attr.aria-sort]="sort === 'desc' ? 'descending' : 'ascending'"><button class="sort-button" (click)="toggleSort()" aria-label="Изменить сортировку по дате создания">Создано <nz-icon [nzType]="sort === 'desc' ? 'arrow-down' : 'arrow-up'" /></button></th>
+        <th class="jobs-sort" nzWidth="12%" [attr.aria-sort]="sort === 'desc' ? 'descending' : 'ascending'"><button class="sort-button" (click)="toggleSort()" aria-label="Изменить сортировку по дате создания"><span class="desktop-sort-label">Создано</span><span class="mobile-sort-label">{{ sort === 'desc' ? 'Сначала новые' : 'Сначала старые' }}</span> <nz-icon aria-hidden="true" [nzType]="sort === 'desc' ? 'arrow-down' : 'arrow-up'" /></button></th>
         <th nzWidth="14%">Статус</th><th nzWidth="19%">Результат</th><th nzWidth="12%"><span class="visually-hidden">Действия</span></th>
       </tr></thead>
       <tbody>@for (job of jobs(); track job.id; let rowIndex = $index) {
         <tr [attr.data-testid]="'job-row-' + job.id" [class.new-job]="highlightedId() === job.id" [class.striped-row]="rowIndex % 2 === 1">
-          <td><button class="report-link" (click)="openDetails(job)">{{ job.reportName }}</button><span class="job-id secondary">№ {{ job.id }}</span></td>
-          <td>@if (job.source) { <div>{{ job.trial ? 'Пробный запуск' : job.source }} · v{{ job.definitionVersion }}</div>
+          <td class="job-identity"><button class="report-link" [attr.aria-label]="job.reportName + ', открыть задание №' + job.id" (click)="openDetails(job)">{{ job.reportName }}</button><span class="job-id secondary">№ {{ job.id }}</span></td>
+          <td class="job-parameters">@if (job.source) { <div>{{ job.trial ? 'Пробный запуск' : job.source }} · v{{ job.definitionVersion }}</div>
             <div class="secondary cell-subline">@for (field of jobFields(job).slice(0, 2); track field.label) { <div>{{ field.label }}: {{ field.value }}</div> }</div>
           } @else { <div class="period">{{ period(job) }}</div><div class="secondary cell-subline">@if (job.parameters.account) { ЛС {{ job.parameters.account }} · {{ job.parameters.department }} } @else { Подразделение {{ job.parameters.department }} }</div> }</td>
-          <td><div>{{ date(job.createdAt) }}</div><div class="secondary cell-subline">{{ time(job.createdAt) }}</div></td>
-          <td><app-status-badge [status]="job.status" />@if (job.status === 'queued' || job.status === 'running') { <div class="secondary stage">{{ job.stage }}</div> }</td>
-          <td>
+          <td class="job-created"><div>{{ date(job.createdAt) }}</div><div class="secondary cell-subline">{{ time(job.createdAt) }}</div></td>
+          <td class="job-status"><app-status-badge [status]="job.status" />@if (job.status === 'queued' || job.status === 'running') { <div class="secondary stage">{{ job.stage }}</div> }</td>
+          <td class="job-result">
             @if (job.status === 'completed' && job.result) {
               @if (expired(job)) { <span class="secondary">Срок хранения истек</span> } @else {
-                <button nz-button class="download-button" [attr.data-testid]="'job-download-' + job.id" [nzLoading]="downloadingId() === job.id" (click)="download(job)"><nz-icon nzType="download" /> Скачать Excel</button>
+                <button nz-button class="download-button" [attr.aria-label]="'Скачать Excel по заданию №' + job.id" [attr.data-testid]="'job-download-' + job.id" [nzLoading]="downloadingId() === job.id" (click)="download(job)"><nz-icon aria-hidden="true" nzType="download" /> Скачать Excel</button>
                 <div class="secondary result-caption">До {{ dateTime(job.expiresAt) }} · {{ fileSize(job.result.sizeBytes) }}</div>
               }
             } @else { <span class="secondary">{{ job.status === 'failed' ? 'Файл не создан' : job.status === 'running' ? 'Формируется' : 'После завершения' }}</span> }
           </td>
-          <td><button [attr.data-testid]="'job-details-' + job.id" class="details-link" (click)="openDetails(job)"><span>{{ highlightedId() === job.id ? 'Открыть задание' : 'Подробнее' }}</span><nz-icon nzType="right" /></button></td>
+          <td class="job-actions"><button [attr.aria-label]="(highlightedId() === job.id ? 'Открыть задание №' : 'Подробнее о задании №') + job.id" [attr.data-testid]="'job-details-' + job.id" class="details-link" (click)="openDetails(job)"><span>{{ highlightedId() === job.id ? 'Открыть задание' : 'Подробнее' }}</span><nz-icon aria-hidden="true" nzType="right" /></button></td>
         </tr>
       }</tbody>
     </nz-table>
@@ -77,45 +89,69 @@
   }
 </main>
 
-<nz-modal [nzVisible]="modalOpen()" nzTitle="Новый отчет" [nzWidth]="900" [nzFooter]="wizardFooter" nzClassName="report-modal" [nzMaskClosable]="false" [nzClosable]="!saving()" (nzOnCancel)="closeCreate()">
+<nz-modal [nzVisible]="modalOpen()" [nzTitle]="wizardTitle" (nzAfterOpen)="nameWizard()" [nzWidth]="900" [nzFooter]="wizardFooter" nzClassName="report-modal" [nzMaskClosable]="false" [nzClosable]="!saving()" (nzOnCancel)="closeCreate()">
   <ng-container *nzModalContent>
     <ol class="wizard-steps" aria-label="Шаги создания отчёта"><li [class.current]="step() === 1" [attr.aria-current]="step() === 1 ? 'step' : null">@if (step() === 2) { <nz-icon nzType="check" /> } @else { 1 } <span>Выбор отчета</span></li><li [class.current]="step() === 2" [attr.aria-current]="step() === 2 ? 'step' : null">2 <span>Параметры и запуск</span></li></ol>
     @if (step() === 1) {
       <section class="catalog-step">
-        <nz-input-wrapper><nz-icon nzInputSuffix nzType="search" /><input nz-input aria-label="Найти отчет по названию" placeholder="Найти отчет по названию" [ngModel]="reportSearch()" (ngModelChange)="reportSearch.set($event)" /></nz-input-wrapper>
-        <p class="catalog-caption secondary">Доступные отчеты</p>
-        <div class="report-choices" role="radiogroup" aria-label="Доступные отчёты">@for (report of filteredReports(); track report.id) {
-          <label class="report-choice" [class.selected]="selectedReport()?.id === report.id" [attr.data-testid]="'report-choice-' + report.id">
-            <nz-icon nzType="file-text" /><span class="report-choice-copy"><span class="choice-title">{{ report.name }}</span>@if (report.source) { <span class="source-label">{{ report.source }} · v{{ report.version }}</span> } @else { <span class="source-label">Демо · JSON</span> }<span class="secondary">{{ report.description }}</span></span>
-            <span class="schedule" [class.night]="report.nightOnly">{{ report.nightOnly ? 'Ночной запуск' : 'В любое время' }}</span>
-            <input type="radio" name="report" [value]="report.id" [checked]="selectedReport()?.id === report.id" (change)="selectReport(report)" [attr.aria-label]="report.name" />
-          </label>
-        } @empty { <div class="no-matches"><h3>Отчёты не найдены</h3><p>Измените поисковый запрос.</p></div> }</div>
+        <nz-input-wrapper><nz-icon nzInputSuffix nzType="search" /><input nz-input id="wizard-report-search" cdkFocusInitial aria-label="Найти отчет по названию" placeholder="Найти отчет по названию" [ngModel]="reportSearch()" (ngModelChange)="reportSearch.set($event)" /></nz-input-wrapper>
+        <div class="report-choices" role="radiogroup" aria-label="Доступные отчёты">
+          @for (group of reportGroups(); track group.title) {
+            <section [attr.aria-label]="group.title">
+              <h3 class="catalog-caption">{{ group.title }}</h3>
+              @for (report of group.reports; track report.id) {
+                <label class="report-choice" [class.selected]="selectedReport()?.id === report.id" [attr.data-testid]="'report-choice-' + report.id">
+                  <nz-icon nzType="file-text" /><span class="report-choice-copy"><span class="choice-title">{{ report.name }}</span>@if (report.source) { <span class="source-label">{{ report.source }} · v{{ report.version }}</span> }<span class="secondary">{{ report.description }}</span></span>
+                  <span class="schedule" [class.night]="report.nightOnly">{{ report.nightOnly ? 'Ночной запуск' : 'В любое время' }}</span>
+                  <input type="radio" name="report" [id]="'wizard-choice-' + report.id" [value]="report.id" [checked]="selectedReport()?.id === report.id" (change)="selectReport(report)" [attr.aria-label]="report.name" />
+                </label>
+              }
+            </section>
+          } @empty { <div class="no-matches"><h3>Отчёты не найдены</h3><p>Измените поисковый запрос.</p></div> }
+        </div>
       </section>
     } @else if (selectedReport(); as report) {
       <section class="parameters-step">
         <button class="back-link" data-testid="modal-back" (click)="backToReports()" [disabled]="saving()"><nz-icon nzType="left" /> Выбрать другой отчет</button>
-        <h2>{{ report.name }}</h2><p class="report-description secondary">{{ report.description }}</p>
+        <h2 id="wizard-parameters-heading" tabindex="-1">{{ report.name }}</h2><p class="report-description secondary">{{ report.description }}</p>
         @if (report.source) { <p class="source-label">{{ report.source }} · версия {{ report.version }}</p> }
         <h3>Параметры отчета</h3>
+        @let errors = visibleErrors();
         <div class="parameter-fields">
           @if (report.parameterType === 'dynamic') {
-            <app-catalog-fields [fields]="report.fields ?? []" [(values)]="dynamicValues" [disabled]="saving()" />
+            <app-catalog-fields [fields]="report.fields ?? []" [values]="dynamicValues()" (valuesChange)="dynamicValues.set($event); serverFieldErrors.set({})" [errors]="errors" [disabled]="saving()" />
           } @else {
           @if (report.parameterType === 'period') {
             <div class="date-grid">
-              <div class="form-field"><label for="start-date-input">Дата начала <span aria-hidden="true">*</span></label><nz-date-picker data-testid="start-date" nzId="start-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="startDate" (ngModelChange)="dateChanged('startDate', $event)" (input)="captureDate('startDate', $event)" (focusout)="commitDate('startDate')" [nzDisabled]="saving()" /></div>
-              <div class="form-field"><label for="end-date-input">Дата окончания <span aria-hidden="true">*</span></label><nz-date-picker data-testid="end-date" nzId="end-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="endDate" (ngModelChange)="dateChanged('endDate', $event)" (input)="captureDate('endDate', $event)" (focusout)="commitDate('endDate')" [nzDisabled]="saving()" /></div>
+              <div class="form-field"><label for="start-date-input">Дата начала <span aria-hidden="true">*</span></label>
+                <nz-date-picker data-testid="start-date" nzId="start-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="startDate" (ngModelChange)="dateChanged('startDate', $event)" (input)="captureDate('startDate', $event)" (focusout)="commitDate('startDate')" [appFieldFeedback]="errors['startDate']" feedbackId="start-date-error" [nzStatus]="errors['startDate'] ? 'error' : ''" [nzDisabled]="saving()" />
+                @if (errors['startDate']; as message) { <span class="form-error field-error" id="start-date-error" role="alert">{{ message }}</span> }
+              </div>
+              <div class="form-field"><label for="end-date-input">Дата окончания <span aria-hidden="true">*</span></label>
+                <nz-date-picker data-testid="end-date" nzId="end-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="endDate" (ngModelChange)="dateChanged('endDate', $event)" (input)="captureDate('endDate', $event)" (focusout)="commitDate('endDate')" [appFieldFeedback]="errors['endDate']" feedbackId="end-date-error" [nzStatus]="errors['endDate'] ? 'error' : ''" [nzDisabled]="saving()" />
+                @if (errors['endDate']; as message) { <span class="form-error field-error" id="end-date-error" role="alert">{{ message }}</span> }
+              </div>
             </div>
             <p class="field-help secondary">Не более {{ catalog()?.config?.maxPeriodDays ?? 31 }} календарного дня включительно.</p>
           } @else {
-            <div class="form-field"><label for="as-of-date-input">Дата отчета <span aria-hidden="true">*</span></label><nz-date-picker data-testid="as-of-date" nzId="as-of-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="asOfDate" (ngModelChange)="dateChanged('asOfDate', $event)" (input)="captureDate('asOfDate', $event)" (focusout)="commitDate('asOfDate')" [nzDisabled]="saving()" /></div>
+            <div class="form-field"><label for="as-of-date-input">Дата отчета <span aria-hidden="true">*</span></label>
+                <nz-date-picker data-testid="as-of-date" nzId="as-of-date-input" nzFormat="dd.MM.yyyy" nzPlaceHolder="ДД.ММ.ГГГГ" [ngModel]="asOfDate" (ngModelChange)="dateChanged('asOfDate', $event)" (input)="captureDate('asOfDate', $event)" (focusout)="commitDate('asOfDate')" [appFieldFeedback]="errors['asOfDate']" feedbackId="as-of-date-error" [nzStatus]="errors['asOfDate'] ? 'error' : ''" [nzDisabled]="saving()" />
+                @if (errors['asOfDate']; as message) { <span class="form-error field-error" id="as-of-date-error" role="alert">{{ message }}</span> }
+              </div>
           }
-          <div class="form-field department-field"><label for="department-input">Подразделение <span aria-hidden="true">*</span></label><nz-select data-testid="department-select" nzId="department-input" [(ngModel)]="department" nzPlaceHolder="Выберите подразделение" [nzDisabled]="saving()">@for (dep of catalog()?.departments; track dep.id) { <nz-option [nzValue]="dep.id" [nzLabel]="dep.id + ' — ' + dep.name" /> }</nz-select></div>
-          @if (report.requiresAccount) { <div class="form-field account-field"><label for="account-input">Лицевой счет <span aria-hidden="true">*</span></label><input nz-input id="account-input" data-testid="account-input" placeholder="Например, 03210001234" inputmode="numeric" maxlength="11" [(ngModel)]="account" [disabled]="saving()" /></div> }
+          <div class="form-field department-field"><label for="department-input">Подразделение <span aria-hidden="true">*</span></label>
+            <select id="department-input" data-testid="department-select" [(ngModel)]="department"
+              (ngModelChange)="serverFieldErrors.set({})" [disabled]="saving()" required
+              [attr.aria-invalid]="errors['department'] ? true : null" [attr.aria-describedby]="errors['department'] ? 'department-error' : null">
+              @for (dep of catalog()?.departments; track dep.id) { <option [value]="dep.id">{{ dep.id }} — {{ dep.name }}</option> }
+            </select>
+            @if (errors['department']; as message) { <span class="form-error field-error" id="department-error" role="alert">{{ message }}</span> }
+          </div>
+          @if (report.requiresAccount) { <div class="form-field account-field"><label for="account-input">Лицевой счет <span aria-hidden="true">*</span></label><input nz-input id="account-input" data-testid="account-input" placeholder="Например, 03210001234" inputmode="numeric" maxlength="11" [(ngModel)]="account" (ngModelChange)="serverFieldErrors.set({})" aria-required="true" [attr.aria-invalid]="errors['account'] ? true : null" [attr.aria-describedby]="errors['account'] ? 'account-error' : null" [disabled]="saving()" />
+            @if (errors['account']; as message) { <span class="form-error field-error" id="account-error" role="alert">{{ message }}</span> }
+          </div> }
           }
         </div>
-        @if (showValidation() && validationError()) { <div class="form-error" role="alert"><nz-alert nzType="error" [nzMessage]="validationError()" nzShowIcon /></div> }
         @if (submitError()) { <div class="form-error" role="alert"><nz-alert nzType="error" [nzMessage]="submitError()" nzShowIcon /></div> }
         @if (staleForm()) { <button nz-button (click)="openCreate()">Обновить каталог и выбрать версию</button> }
         @if (report.nightOnly) { <div class="night-notice"><nz-icon nzType="moon" /><p>Запуск с 00:00 до 06:00 МСК. Ближайшее окно — {{ windowLabel(catalog()?.nextNightWindow) }}.<br>Точное время начала зависит от очереди.</p></div> }
@@ -124,6 +160,7 @@
     }
   </ng-container>
 </nz-modal>
+<ng-template #wizardTitle><span id="wizard-title">Новый отчет</span></ng-template>
 <ng-template #wizardFooter>
   <div class="wizard-footer">
     @if (step() === 1) { <span class="secondary footer-hint">Выберите отчет, чтобы задать параметры.</span> } @else { <button nz-button [disabled]="saving()" (click)="backToReports()">Назад</button> }
@@ -131,7 +168,7 @@
   </div>
 </ng-template>
 
-<nz-drawer [nzVisible]="selectedJob() !== null" [nzWidth]="580" [nzTitle]="drawerTitle" [nzFooter]="drawerFooter" nzWrapClassName="report-drawer" (nzOnClose)="closeDetails()">
+<nz-drawer [nzVisible]="selectedJob() !== null" nzWidth="min(580px, 100vw)" [nzClosable]="false" [nzExtra]="drawerClose" [nzTitle]="drawerTitle" [nzFooter]="drawerFooter" nzWrapClassName="report-drawer" (nzOnClose)="closeDetails()">
   <ng-container *nzDrawerContent>
     @if (selectedJob(); as job) {
       <article class="job-details" data-testid="details-drawer">
@@ -142,7 +179,7 @@
             @if (expired(job)) {
               <section class="state-panel state-expired"><h3><nz-icon nzType="clock-circle" /> Срок хранения файла истек</h3><p>Создайте новый отчет с нужными параметрами.</p></section>
             } @else {
-              <section class="state-panel state-completed"><h3><nz-icon nzType="file-text" /> Отчет готов к скачиванию</h3><p class="secondary">Excel (.xlsx) · {{ fileSize(job.result?.sizeBytes) }} · {{ number(job.result?.rowCount ?? 0) }} строк</p><button nz-button nzType="primary" [nzLoading]="downloadingId() === job.id" (click)="download(job)">Скачать Excel</button></section>
+              <section class="state-panel state-completed"><h3><nz-icon nzType="file-text" /> Отчет готов к скачиванию</h3><p class="secondary">Excel (.xlsx) · {{ fileSize(job.result?.sizeBytes) }} @if (job.result?.rowCount != null) { · Строк в файле: {{ number(job.result!.rowCount) }} }</p><button nz-button nzType="primary" [nzLoading]="downloadingId() === job.id" (click)="download(job)">Скачать Excel</button></section>
             }
             <p class="expiry-caption secondary">Файл доступен до {{ longDateTime(job.expiresAt) }} МСК.</p>
           }
@@ -176,8 +213,8 @@
                       @if ((reportStep.attempt ?? 0) > 1) { <p class="step-attempt secondary">Попытка {{ reportStep.attempt }}</p> }
                       @if (reportStep.startedAt) { <p class="step-time secondary">Начато {{ dateTime(reportStep.startedAt) }} МСК</p> }
                       @if (reportStep.completedAt) { <p class="step-time secondary">Завершено {{ dateTime(reportStep.completedAt) }} МСК</p> }
-                      @if ((reportStep.readCount ?? 0) > 0 || (reportStep.writeCount ?? 0) > 0) {
-                        <p class="step-counts secondary">Прочитано строк: {{ number(reportStep.readCount ?? 0) }} · Записано: {{ number(reportStep.writeCount ?? 0) }}</p>
+                      @if (reportStep.outputRows !== undefined) {
+                        <p class="step-counts secondary">Строк в результате шага: {{ number(reportStep.outputRows) }}</p>
                       }
                       @if (reportStep.error) { <p class="step-error">{{ reportStep.error }}</p> }
                     </div>
@@ -201,4 +238,5 @@
   </ng-container>
 </nz-drawer>
 <ng-template #drawerTitle><span>Задание №{{ selectedJob()?.id }}</span></ng-template>
+<ng-template #drawerClose><button class="drawer-close-button" aria-label="Закрыть карточку задания" (click)="closeDetails()"><nz-icon aria-hidden="true" nzType="close" /></button></ng-template>
 <ng-template #drawerFooter><div class="drawer-footer"><button nz-button (click)="closeDetails()">Закрыть</button></div></ng-template>

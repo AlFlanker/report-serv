@@ -2,7 +2,6 @@ package dev.reportserv.catalog;
 
 import dev.reportserv.domain.ApiException;
 import dev.reportserv.domain.ReportAccess;
-import dev.reportserv.domain.ReportRecord;
 import dev.reportserv.repository.ReportRepository;
 import org.springframework.web.bind.annotation.*;
 
@@ -108,6 +107,21 @@ public class DefinitionController {
         } catch (SQLException ex) { throw SourceCatalog.unavailable(); }
     }
 
+    @GetMapping(VERSION + "/trials")
+    public Map<String, List<ReportRepository.TrialSummary>> trials(
+        @PathVariable String source, @PathVariable String key, @PathVariable int version,
+        @RequestParam(required = false) Integer revision) {
+        access.requirePublisher();
+        try (var c = catalog.open(source)) {
+            var candidate = catalog.snapshot(c, source, key, version);
+            if (!"draft".equals(candidate.get("status")) || !Objects.equals(revision, candidate.get("revision"))) {
+                throw SourceCatalog.stale();
+            }
+            var trials = jobs.publicationTrials((String) candidate.get("id"), version, (String) candidate.get("fingerprint"));
+            return Map.of("items", trials);
+        } catch (SQLException ex) { throw SourceCatalog.unavailable(); }
+    }
+
     @PostMapping(VERSION + "/publish")
     public Map<String, Object> publish(@PathVariable String source, @PathVariable String key, @PathVariable int version,
                                       @RequestBody Map<String, Object> body) {
@@ -125,16 +139,9 @@ public class DefinitionController {
                 }
                 throw SourceCatalog.stale();
             }
-            ReportRecord job;
-            try {
-                job = jobs.get(jobId.longValue());
-            } catch (ApiException ex) {
-                if (ex.status() == 404) throw trialRequired();
-                throw ex;
+            if (!jobs.isPublicationTrial(jobId.longValue(), (String) candidate.get("id"), version, (String) candidate.get("fingerprint"))) {
+                throw trialRequired();
             }
-            if (!job.trial() || !"completed".equals(job.status()) || !candidate.get("id").equals(job.reportId())
- || job.definitionVersion() != version || job.definitionSnapshot() == null
- || !candidate.get("fingerprint").equals(job.definitionSnapshot().get("fingerprint"))) throw trialRequired();
             try (var retire = c.prepareStatement("update reporting.definitions set status='retired' where report_key=? and status='published'");
                  var activate = c.prepareStatement("""
                      update reporting.definitions set status='published',tested_job_id=?,tested_fingerprint=?
@@ -142,7 +149,7 @@ public class DefinitionController {
                      """)) {
                 retire.setString(1, key);
                 retire.executeUpdate();
-                activate.setLong(1, job.id()); activate.setString(2, (String)candidate.get("fingerprint"));
+                activate.setLong(1, jobId.longValue()); activate.setString(2, (String)candidate.get("fingerprint"));
                 activate.setString(3, key); activate.setInt(4, version);
                 if (activate.executeUpdate() != 1) throw SourceCatalog.stale();
             }

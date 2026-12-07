@@ -1,9 +1,9 @@
 <section class="library">
   <div class="library-heading">
     <h2>Управление каталогом</h2>
-    <button nz-button [disabled]="busy() || dirty()" (click)="load(current() ? key(current()!) : undefined)">Обновить каталог</button>
+    <button nz-button [disabled]="busy()" (click)="refresh()">Обновить каталог</button>
   </div>
-  @if (error()) { <nz-alert nzType="error" [nzMessage]="error()" nzShowIcon role="alert" /> }
+  @if (error() && !leaveAction()) { <nz-alert nzType="error" [nzMessage]="error()" nzShowIcon role="alert" /> }
   @if (message()) { <nz-alert nzType="success" [nzMessage]="message()" nzShowIcon role="status" /> }
   @if (library(); as data) {
     @if (data.unavailableSources.length) {
@@ -11,12 +11,16 @@
     }
     @if (current(); as item) {
       <div class="version-selector">
+        @if (data.items.length > 8) {
+          <label for="versions-search">Поиск по названию, источнику или версии</label>
+          <input id="versions-search" nz-input type="search" [ngModel]="versionQuery()" (ngModelChange)="versionQuery.set($event)" />
+        }
         <label for="manage-version">Отчёт и версия</label>
-        <nz-select nzId="manage-version" nzShowSearch [ngModel]="key(item)" (ngModelChange)="selectByKey($event)" [nzDisabled]="busy() || dirty()">
-          @for (version of data.items; track key(version)) {
-            <nz-option [nzValue]="key(version)" [nzLabel]="version.name + ' · ' + version.source + ' · v' + version.version + ' · ' + states[version.status]" />
+        <select id="manage-version" [formControl]="selectedVersion" [attr.disabled]="busy() ? '' : null">
+          @for (version of visibleVersions(); track key(version)) {
+            <option [value]="key(version)">{{ versionLabel(version) }}</option>
           }
-        </nz-select>
+        </select>
       </div>
       <div class="version-header">
         <div><h3>{{ item.name }}</h3><p>{{ item.source }} / {{ item.reportKey }} · Версия {{ item.version }} · Редакция {{ item.revision }} · {{ states[item.status] }}</p></div>
@@ -31,6 +35,13 @@
       }
       @if (item.status === 'draft' && edit; as draft) {
         @if (data.canPublish) {
+          <div class="save-bar">
+            <span role="status">{{ savingDraft() ? 'Сохраняем изменения…' : dirty() ? 'Есть несохранённые изменения' : 'Редакция ' + item.revision + ' сохранена' }}</span>
+            <div>
+              @if (dirty()) { <button nz-button [disabled]="busy()" (click)="selectByKey(key(item))">Отменить изменения</button> }
+              <button nz-button nzType="primary" [disabled]="busy() || !dirty()" (click)="save(item)">Сохранить изменения</button>
+            </div>
+          </div>
           <section class="editor">
             <h4>Настройки отчёта</h4>
             <div class="metadata-grid">
@@ -44,6 +55,16 @@
                 <label><span>{{ field.key }}</span><input nz-input [(ngModel)]="field.label" [disabled]="busy()" /></label>
               }
             </div>
+            @if (nullableFields(draft.fields); as nullable) {
+              @if (nullable.length) {
+                <details>
+                  <summary>Подписи для пустых значений</summary>
+                  <div class="field-labels">@for (field of nullable; track field.key) {
+                    <label>{{ field.label }}<input nz-input [(ngModel)]="field.nullLabel" placeholder="Явно указать пустое значение" [disabled]="busy()" /></label>
+                  }</div>
+                </details>
+              }
+            }
             <details>
               <summary>Заголовки колонок Excel</summary>
               <div class="field-labels">@for (column of draft.columns; track column.key) {
@@ -58,9 +79,7 @@
               <summary>Параметры для пробных запусков</summary>
               <app-catalog-fields [fields]="draft.fields" [values]="draft.testParameters ?? {}" (valuesChange)="draft.testParameters = $event" prefix="edit-example-" [disabled]="busy()" />
             </details>
-            <div class="actions"><button nz-button nzType="primary" [disabled]="busy() || !dirty()" (click)="save(item)">Сохранить изменения</button>
-              @if (dirty()) { <button nz-button [disabled]="busy()" (click)="selectByKey(key(item))">Отменить изменения</button> }
-              <button nz-button [disabled]="busy() || dirty()" (click)="diff(item)">Сравнить с опубликованной версией</button>
+            <div class="actions"><button nz-button [disabled]="busy() || dirty()" (click)="diff(item)">Сравнить с опубликованной версией</button>
             </div>
           </section>
         }
@@ -73,11 +92,11 @@
         @if (data.canTest) {
           <section>
             <h4>Пробный запуск</h4>
-            <app-catalog-fields [fields]="item.fields" [(values)]="trialValues" prefix="trial-" [disabled]="busy() || dirty()" />
+            <app-catalog-fields [fields]="item.fields" [values]="trialValues()" (valuesChange)="setTrialValues(item, $event)" [errors]="trialErrors()" prefix="trial-" [disabled]="busy() || dirty()" />
             <div class="actions"><button nz-button [disabled]="busy() || dirty() || trial()?.status === 'queued' || trial()?.status === 'running'" (click)="runTrial(item)">Запустить проверку</button></div>
             @if (trial(); as job) {
               <div class="trial"><button class="link" (click)="viewJob.emit(job)">Задание №{{ job.id }}</button><app-status-badge [status]="job.status" />
-                @if (job.status === 'completed') { <span>{{ job.result?.rowCount }} строк</span><button nz-button (click)="downloadJob.emit(job)">Скачать пробный Excel</button> }
+                @if (job.status === 'completed') { @if (job.result; as result) { <span>Строк в файле: {{ result.rowCount }}</span> }<button nz-button (click)="downloadJob.emit(job)">Скачать пробный Excel</button> }
                 @if (job.status === 'failed') { <span>{{ job.error?.message }}</span> }
               </div>
             }
@@ -85,11 +104,37 @@
         }
         @if (data.canPublish) {
           <section class="publish"><h4>Публикация</h4>
-            <label>Номер проверенного пробного задания<input nz-input type="number" min="1" [(ngModel)]="trialId" [disabled]="busy() || dirty()" /></label>
-            <button nz-button nzType="primary" [disabled]="busy() || dirty() || !trialId || (trial()?.id === trialId && trial()?.status !== 'completed')" (click)="publish(item)">Опубликовать версию</button>
+            @if (publishError()) { <nz-alert nzType="error" [nzMessage]="publishError()" role="alert" /> }
+            @if (trialsError()) { <nz-alert nzType="error" [nzMessage]="trialsError()" role="alert" /> }
+            @if (eligibleTrials().length) {
+              <label for="publish-trial">Успешный пробный запуск редакции {{ item.revision }}</label>
+              <select id="publish-trial" [ngModel]="selectedTrialId()" (ngModelChange)="selectedTrialId.set($event); publishError.set('')"
+                  [disabled]="busy() || dirty() || trialsLoading()">
+                @for (candidate of eligibleTrials(); track candidate.id) {
+                  <option [ngValue]="candidate.id">{{ trialLabel(candidate) }}</option>
+                }
+              </select>
+            } @else if (!trialsError()) {
+              <p role="status">{{ trialsLoading() ? 'Загружаем результаты проверок…' : 'Для этой редакции ещё нет успешного пробного запуска.' }}</p>
+            }
+            <div class="actions">
+              <button nz-button nzType="primary" [disabled]="busy() || dirty() || trialsLoading() || !selectedTrialId()" (click)="publish(item)">Опубликовать версию</button>
+              <button nz-button [disabled]="busy() || dirty() || trialsLoading()" (click)="loadTrials(item)">Обновить список проверок</button>
+            </div>
           </section>
         }
       }
     } @else { <p>В подключённых источниках пока нет доступных версий отчётов.</p> }
   } @else if (busy()) { <p>Загружаем версии отчётов…</p> }
 </section>
+
+<dialog #leaveDialog aria-labelledby="leave-title" (cancel)="continueEditing($event)">
+  <h2 id="leave-title">Сохранить изменения в черновике?</h2>
+  <p>{{ current()?.name }} · Версия {{ current()?.version }} · Редакция {{ current()?.revision }}</p>
+  @if (error()) { <nz-alert nzType="error" [nzMessage]="error()" role="alert" /> }
+  <div class="leave-actions">
+    <button nz-button autofocus [disabled]="savingDraft()" (click)="continueEditing()">Продолжить редактирование</button>
+    <button nz-button [disabled]="savingDraft()" (click)="finishLeave(false)">Выйти без сохранения</button>
+    <button nz-button nzType="primary" [nzLoading]="savingDraft()" (click)="finishLeave(true)">Сохранить и выйти</button>
+  </div>
+</dialog>

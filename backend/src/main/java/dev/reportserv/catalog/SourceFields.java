@@ -38,6 +38,9 @@ final class SourceFields {
             if (!(field.get("required") instanceof Boolean) || !(field.get("label") instanceof String label) || label.isBlank()) {
                 throw SourceCatalog.invalid("Проверьте настройки поля " + key);
             }
+            if (field.get("nullLabel") != null && !(field.get("nullLabel") instanceof String)) {
+                throw SourceCatalog.invalid("Подпись пустого значения " + key + ".nullLabel должна быть строкой.");
+            }
             if ("select".equals(field.get("type"))) {
                 if (!inferred.equals("text")) throw SourceCatalog.invalid("Список выбора требует текстового аргумента: " + key);
                 var choices = new HashSet<String>();

@@ -10,7 +10,7 @@ const statuses = {
 };
 @Component({
   selector: 'app-status-badge', imports: [NzIconModule, NzTagModule],
-  template: `<nz-tag [class]="'status-badge status-' + status()"><nz-icon [nzType]="view().icon" /> {{ view().label }}</nz-tag>`,
+  template: `<nz-tag [class]="'status-badge status-' + status()"><nz-icon aria-hidden="true" [nzType]="view().icon" /> {{ view().label }}</nz-tag>`,
 })
 export class StatusBadgeComponent {
   readonly status = input.required<JobStatus>();
